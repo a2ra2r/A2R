@@ -7023,7 +7023,309 @@ class AppRelease {
   final String tag;
   final String? apkUrl;
   final String pageUrl;
-  const AppRelease({required this.tag, required this.apkUrl, required this.pageUrl});
+  final int size;
+  const AppRelease(
+      {required this.tag, required this.apkUrl, required this.pageUrl, this.size = 0});
+}
+
+
+// ===== استكمال تحميل التحديث (updresume) =====
+// الملف بينزل في مكان ثابت وظاهر: مجلد Download لو الإذن يسمح، وإلا مجلد
+// التطبيق الخارجي (Android/data/<pkg>/files/updates) — واسم الملف فيه رقم النسخة.
+// الحالة (النسخة/الرابط/الحجم/اللي نزل/المسار) بتتحفظ في SharedPreferences
+// كل 256KB على الأقل، والاستكمال بـ HTTP Range؛ لو السيرفر تجاهل الـ Range
+// بنعيد تنزيل الملف ده بس من الأول. الخروج من التطبيق = وقف آمن، والرجوع
+// بيعرض «تثبيت» لو الملف كامل أو «استكمال التحميل X%» لو ناقص.
+class _UpdDl {
+  static const String _prefix = 'A2R';
+
+  static String fileName(String tag) =>
+      '$_prefix-${tag.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')}.apk';
+
+  static Future<({String tag, String url, int total, int got, String path, bool done})?>
+      _load() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final tag = p.getString('updDlTag') ?? '';
+      final path = p.getString('updDlPath') ?? '';
+      if (tag.isEmpty || path.isEmpty) return null;
+      return (
+        tag: tag,
+        url: p.getString('updDlUrl') ?? '',
+        total: p.getInt('updDlTotal') ?? 0,
+        got: p.getInt('updDlGot') ?? 0,
+        path: path,
+        done: p.getBool('updDlDone') ?? false,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _save(String tag, String url, int total, int got,
+      String path, bool done) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('updDlTag', tag);
+      await p.setString('updDlUrl', url);
+      await p.setInt('updDlTotal', total);
+      await p.setInt('updDlGot', got);
+      await p.setString('updDlPath', path);
+      await p.setBool('updDlDone', done);
+    } catch (_) {}
+  }
+
+  static Future<void> _clear({bool deleteFiles = true}) async {
+    final s = await _load();
+    if (deleteFiles && s != null) {
+      for (final f in [File(s.path), File('${s.path}.part')]) {
+        try {
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+      }
+    }
+    try {
+      final p = await SharedPreferences.getInstance();
+      for (final k in [
+        'updDlTag',
+        'updDlUrl',
+        'updDlTotal',
+        'updDlGot',
+        'updDlPath',
+        'updDlDone'
+      ]) {
+        await p.remove(k);
+      }
+    } catch (_) {}
+  }
+
+  /// مجلد التنزيل: Download العام لو نقدر نكتب فيه فعلاً (بنجرّب)،
+  /// وإلا مجلد التطبيق الخارجي الظاهر في مدير الملفات.
+  static Future<Directory> _dir() async {
+    try {
+      final dl = Directory('/storage/emulated/0/Download');
+      if (dl.existsSync()) {
+        final probe = File('${dl.path}/.a2r_upd_probe');
+        probe.writeAsBytesSync(const [1], flush: true);
+        probe.deleteSync();
+        return dl;
+      }
+    } catch (_) {}
+    Directory? base;
+    try {
+      base = await getExternalStorageDirectory();
+    } catch (_) {}
+    base ??= await getApplicationDocumentsDirectory();
+    final d = Directory('${base.path}/updates');
+    if (!d.existsSync()) d.createSync(recursive: true);
+    return d;
+  }
+
+  static bool _isApk(File f) {
+    try {
+      if (!f.existsSync() || f.lengthSync() < 1024 * 1024) return false;
+      final raf = f.openSync();
+      final head = raf.readSync(2);
+      raf.closeSync();
+      return head.length == 2 && head[0] == 0x50 && head[1] == 0x4B; // PK
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// حالة ملف نسخة معينة على الموبايل دلوقتي (كامل؟ نزل منه قد إيه؟).
+  static Future<({bool done, int got, int total, String? path})> status(
+      String tag, String? url, int size) async {
+    final s = await _load();
+    var total = size > 0 ? size : 0;
+    if (s != null && s.tag == tag) {
+      if (total == 0) total = s.total;
+      final f = File(s.path);
+      if (f.existsSync()) {
+        final len = f.lengthSync();
+        if ((total == 0 || len == total) && _isApk(f)) {
+          return (done: true, got: len, total: total > 0 ? total : len, path: f.path);
+        }
+      }
+      final part = File('${s.path}.part');
+      if (part.existsSync() && (url == null || s.url.isEmpty || s.url == url)) {
+        return (done: false, got: part.lengthSync(), total: total, path: s.path);
+      }
+      return (done: false, got: 0, total: total, path: s.path);
+    }
+    // مفيش حالة محفوظة للنسخة دي: يمكن الملف الكامل موجود في Download/المجلد الخارجي
+    try {
+      final d = await _dir();
+      final f = File('${d.path}/${fileName(tag)}');
+      if (f.existsSync() && (total == 0 || f.lengthSync() == total) && _isApk(f)) {
+        return (done: true, got: f.lengthSync(), total: total > 0 ? total : f.lengthSync(), path: f.path);
+      }
+      final part = File('${f.path}.part');
+      if (part.existsSync()) {
+        return (done: false, got: part.lengthSync(), total: total, path: f.path);
+      }
+    } catch (_) {}
+    return (done: false, got: 0, total: total, path: null);
+  }
+
+  /// لو المحفوظ أقدم من [tag] (في نسخة أحدث منه) نمسحه قبل عرض الجديد.
+  /// [newer] = (أ، ب) → أ أحدث من ب.
+  static Future<void> pruneOlderThan(
+      String tag, bool Function(String, String) newer) async {
+    final s = await _load();
+    if (s != null && s.tag != tag && newer(tag, s.tag)) await _clear();
+  }
+
+  /// لو المحفوظ بقى هو المتثبت (أو أقدم) نمسحه — التحديث خلص خلاص.
+  static Future<void> pruneInstalled(
+      String local, bool Function(String, String) newer) async {
+    final s = await _load();
+    if (s != null && !newer(s.tag, local)) await _clear();
+  }
+
+  /// المحفوظ على الموبايل (للعرض من غير نت لو GitHub مش واصل).
+  static Future<({String tag, String url, int total, bool done, int got})?>
+      stored() async {
+    final s = await _load();
+    if (s == null || s.url.isEmpty) return null;
+    final st = await status(s.tag, s.url, s.total);
+    if (!st.done && st.got <= 0) return null;
+    return (tag: s.tag, url: s.url, total: st.total, done: st.done, got: st.got);
+  }
+
+  /// تنزيل/استكمال. بيرجع الملف الكامل، أو file=null مع اللي نزل لحد دلوقتي
+  /// (وقف/إلغاء/فشل) والملف الناقص فاضل مكانه للاستكمال.
+  static Future<({File? file, int got, int total})> download({
+    required String tag,
+    required String url,
+    required int size,
+    required void Function(double?) onProgress,
+    required bool Function() isCancelled,
+    required void Function(HttpClient) onClient,
+  }) async {
+    final s = await _load();
+    String finalPath;
+    var total = size > 0 ? size : 0;
+    if (s != null && s.tag == tag) {
+      finalPath = s.path;
+      if (total == 0) total = s.total;
+    } else {
+      finalPath = '${(await _dir()).path}/${fileName(tag)}';
+    }
+    final out = File(finalPath);
+    final part = File('$finalPath.part');
+    // كامل من قبل؟ نرجّعه على طول من غير أي تنزيل
+    if (out.existsSync() &&
+        (total == 0 || out.lengthSync() == total) &&
+        _isApk(out)) {
+      final len = out.lengthSync();
+      await _save(tag, url, total > 0 ? total : len, len, finalPath, true);
+      onProgress(1);
+      return (file: out, got: len, total: total > 0 ? total : len);
+    }
+    var got = part.existsSync() ? part.lengthSync() : 0;
+    if (got > 0 && s != null && s.tag == tag && s.url.isNotEmpty && s.url != url) {
+      try {
+        part.deleteSync();
+      } catch (_) {}
+      got = 0; // رابط مختلف = ملف مختلف، منبدأش عليه
+    }
+    if (total > 0 && got > total) {
+      try {
+        part.deleteSync();
+      } catch (_) {}
+      got = 0;
+    }
+    await _save(tag, url, total, got, finalPath, false);
+    if (total > 0 && got == total && got > 0) {
+      if (!_isApk(part)) throw 'not apk';
+      if (out.existsSync()) out.deleteSync();
+      final f = await part.rename(finalPath);
+      await _save(tag, url, total, got, finalPath, true);
+      onProgress(1);
+      return (file: f, got: got, total: total);
+    }
+    onProgress(total > 0 ? got / total : null);
+    final hc = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20)
+      ..userAgent = 'A2R-app-updater';
+    onClient(hc);
+    try {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final rq = await hc.getUrl(Uri.parse(url));
+        if (got > 0) rq.headers.set(HttpHeaders.rangeHeader, 'bytes=$got-');
+        final rs = await rq.close().timeout(const Duration(seconds: 30));
+        if (rs.statusCode == 416 && got > 0) {
+          // السيرفر بيقول مفيش بعد اللي عندنا
+          try {
+            await rs.drain<void>();
+          } catch (_) {}
+          if (total > 0 && got == total && _isApk(part)) break;
+          try {
+            part.deleteSync();
+          } catch (_) {}
+          got = 0;
+          continue;
+        }
+        if (rs.statusCode != 200 && rs.statusCode != 206) {
+          try {
+            await rs.drain<void>();
+          } catch (_) {}
+          throw 'http ${rs.statusCode}';
+        }
+        final append = got > 0 && rs.statusCode == 206;
+        if (got > 0 && !append) got = 0; // السيرفر تجاهل Range → الملف ده من الأول
+        final cr = rs.headers.value(HttpHeaders.contentRangeHeader) ?? '';
+        final crm = RegExp(r'/(\d+)\s*$').firstMatch(cr);
+        if (crm != null) {
+          total = int.parse(crm.group(1)!);
+        } else if (rs.contentLength > 0) {
+          total = append ? got + rs.contentLength : rs.contentLength;
+        }
+        await _save(tag, url, total, got, finalPath, false);
+        final sink = part.openWrite(
+            mode: append ? FileMode.append : FileMode.write);
+        var lastSaved = got;
+        try {
+          await for (final chunk in rs.timeout(const Duration(seconds: 60))) {
+            if (isCancelled()) break;
+            sink.add(chunk);
+            got += chunk.length;
+            onProgress(total > 0 ? (got / total).clamp(0.0, 1.0) : null);
+            if (got - lastSaved >= 256 * 1024) {
+              await sink.flush();
+              await _save(tag, url, total, got, finalPath, false);
+              lastSaved = got;
+            }
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+        await _save(tag, url, total, got, finalPath, false);
+        break;
+      }
+    } catch (e) {
+      // أي فشل في النص: الحالة والملف الناقص بيتحفظوا للاستكمال
+      try {
+        got = part.existsSync() ? part.lengthSync() : got;
+      } catch (_) {}
+      await _save(tag, url, total, got, finalPath, false);
+      rethrow;
+    } finally {
+      hc.close(force: true);
+    }
+    if (isCancelled()) return (file: null, got: got, total: total);
+    if ((total > 0 && got != total) || got < 1024 * 1024) {
+      return (file: null, got: got, total: total);
+    }
+    if (!_isApk(part)) throw 'not apk';
+    if (out.existsSync()) out.deleteSync();
+    final f = await part.rename(finalPath);
+    await _save(tag, url, total > 0 ? total : got, got, finalPath, true);
+    onProgress(1);
+    return (file: f, got: got, total: total > 0 ? total : got);
+  }
 }
 
 class AppUpdate {
@@ -7037,6 +7339,28 @@ class AppUpdate {
   static HttpClient _client() => HttpClient()
     ..connectionTimeout = const Duration(seconds: 20)
     ..userAgent = 'A2R-app/$kVersion';
+
+  /// زرار العرض حسب اللي نازل على الموبايل: تثبيت / استكمال X% / حدّث (أو جرّبها للتجريبي).
+  /// ولو في نسخة أحدث من المحفوظة، المحفوظة بتتمسح الأول.
+  static Future<({String btn, String extra})> _offerLabel(
+      AppRelease r, String freshBtn) async {
+    await _UpdDl.pruneOlderThan(r.tag, (a, b) => a2rIsNewer(a, b));
+    final st = await _UpdDl.status(r.tag, r.apkUrl, r.size);
+    final pct = st.total > 0 ? (st.got * 100 ~/ st.total) : 0;
+    if (st.done) {
+      return (
+        btn: 'تثبيت',
+        extra: '\nالنسخة نزلت خلاص وموجودة على الموبايل — دوس «تثبيت» على طول.'
+      );
+    }
+    if (st.got > 0) {
+      return (
+        btn: 'استكمال التحميل $pct%',
+        extra: '\nنزل منها $pct% قبل كده — هنكمل من مكان ما وقف، مش من الأول.'
+      );
+    }
+    return (btn: freshBtn, extra: '');
+  }
 
   /// طلب واحد بس للـ API (من غير تسجيل دخول). لو فشل: صفحة releases/latest وبنقرا التاج من التحويل.
   static Future<AppRelease?> fetchLatest() async {
@@ -7052,6 +7376,7 @@ class AppUpdate {
           if (j is Map) {
             final tag = (j['tag_name'] ?? '').toString();
             String? apk;
+            var size = 0;
             final assets = j['assets'];
             if (assets is List) {
               for (final a in assets) {
@@ -7060,6 +7385,7 @@ class AppUpdate {
                 final u = (a['browser_download_url'] ?? '').toString();
                 if (!name.toLowerCase().endsWith('.apk') || u.isEmpty) continue;
                 apk = u;
+                size = a['size'] is int ? a['size'] as int : 0;
                 if (name == 'A2R.apk') break;
               }
             }
@@ -7068,6 +7394,7 @@ class AppUpdate {
               return AppRelease(
                   tag: tag,
                   apkUrl: apk,
+                  size: size,
                   pageUrl: page.isEmpty ? 'https://github.com/$kUpdateRepo/releases/latest' : page);
             }
           }
@@ -7101,12 +7428,24 @@ class AppUpdate {
     _checking = true;
     _lastCheck = now;
     try {
+      if (a2rVersionNumber(kVersion) != null) {
+        await _UpdDl.pruneInstalled(kVersion, (a, b) => a2rIsNewer(a, b));
+      }
       final r = await fetchLatest();
       if (r != null && r.apkUrl != null && a2rIsNewer(r.tag, kVersion)) {
         _pending = r;
+      } else if (r != null) {
+        _pending = null;
       } else {
-        if (r != null) _pending = null;
-        unawaited(_cleanup());
+        // GitHub مش واصل بس في تحديث نازل/بيتنزّل على الموبايل → نعرضه برضو
+        final st = await _UpdDl.stored();
+        if (st != null && a2rIsNewer(st.tag, kVersion)) {
+          _pending = AppRelease(
+              tag: st.tag,
+              apkUrl: st.url,
+              size: st.total,
+              pageUrl: 'https://github.com/$kUpdateRepo/releases/tag/${st.tag}');
+        }
       }
     } catch (e, st) {
       AppLog.e('update.check', e, st);
@@ -7120,11 +7459,13 @@ class AppUpdate {
     final r = _pending;
     if (r == null || busy || r.tag == _skippedTag || _dialogOpen || _downloading) return;
     if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
+    final lbl = await _offerLabel(r, 'حدّث');
+    if (!context.mounted || _dialogOpen || _downloading) return;
     _dialogOpen = true;
     try {
       final go = await askYesNo(context, 'في تحديث جديد ${r.tag} — حدّث دلوقتي',
-          'النسخة اللي عندك v$kVersion. التحديث بيتثبت فوق القديم، وشغلك وملفاتك بيفضلوا زي ما هما.',
-          yes: 'حدّث', no: 'بعدين');
+          'النسخة اللي عندك v$kVersion. التحديث بيتثبت فوق القديم، وشغلك وملفاتك بيفضلوا زي ما هما.${lbl.extra}',
+          yes: lbl.btn, no: 'بعدين');
       _skippedTag = r.tag; // مرة واحدة في الفتحة دي، سواء حدّث أو قال بعدين
       if (go && context.mounted) await _install(context, r);
     } finally {
@@ -7162,8 +7503,36 @@ class AppUpdate {
     _dialogOpen = false;
     if (!context.mounted) return;
     if (r == null) {
+      // من غير نت: لو في تحديث نازل خلاص/بيتنزّل على الموبايل نعرضه (تثبيت/استكمال)
+      final st = await _UpdDl.stored();
+      if (st != null &&
+          a2rIsNewer(st.tag, kVersion, unknownLocalIsOld: true) &&
+          context.mounted) {
+        final rel = AppRelease(
+            tag: st.tag,
+            apkUrl: st.url,
+            size: st.total,
+            pageUrl: 'https://github.com/$kUpdateRepo/releases/tag/${st.tag}');
+        _pending = rel;
+        final lbl = await _offerLabel(rel, 'حدّث');
+        if (!context.mounted) return;
+        _dialogOpen = true;
+        try {
+          final go = await askYesNo(context, 'في تحديث جديد ${rel.tag} — حدّث دلوقتي',
+              'النسخة اللي عندك v$kVersion. التحديث بيتثبت فوق القديم، وشغلك وملفاتك بيفضلوا زي ما هما.${lbl.extra}',
+              yes: lbl.btn, no: 'بعدين');
+          _skippedTag = rel.tag;
+          if (go && context.mounted) await _install(context, rel);
+        } finally {
+          _dialogOpen = false;
+        }
+        return;
+      }
       snack(context, 'مقدرناش نوصل لـ GitHub دلوقتي. اتأكد من النت وجرّب تاني');
       return;
+    }
+    if (a2rVersionNumber(kVersion) != null) {
+      await _UpdDl.pruneInstalled(kVersion, (a, b) => a2rIsNewer(a, b));
     }
     if (!a2rIsNewer(r.tag, kVersion, unknownLocalIsOld: true)) {
       snack(context, 'إنت على آخر نسخة v$kVersion');
@@ -7174,11 +7543,13 @@ class AppUpdate {
       return;
     }
     _pending = r;
+    final lbl = await _offerLabel(r, 'حدّث');
+    if (!context.mounted) return;
     _dialogOpen = true;
     try {
       final go = await askYesNo(context, 'في تحديث جديد ${r.tag} — حدّث دلوقتي',
-          'النسخة اللي عندك v$kVersion. التحديث بيتثبت فوق القديم، وشغلك وملفاتك بيفضلوا زي ما هما.',
-          yes: 'حدّث', no: 'بعدين');
+          'النسخة اللي عندك v$kVersion. التحديث بيتثبت فوق القديم، وشغلك وملفاتك بيفضلوا زي ما هما.${lbl.extra}',
+          yes: lbl.btn, no: 'بعدين');
       _skippedTag = r.tag;
       if (go && context.mounted) await _install(context, r);
     } finally {
@@ -7195,6 +7566,7 @@ class AppUpdate {
       if (j is! Map || j['prerelease'] != true || j['draft'] == true) continue;
       final tag = (j['tag_name'] ?? '').toString();
       String? apk;
+      var size = 0;
       final assets = j['assets'];
       if (assets is List) {
         for (final a in assets) {
@@ -7203,6 +7575,7 @@ class AppUpdate {
           final u = (a['browser_download_url'] ?? '').toString();
           if (!name.toLowerCase().endsWith('.apk') || u.isEmpty) continue;
           apk = u;
+          size = a['size'] is int ? a['size'] as int : 0;
           if (name == 'A2R.apk') break;
         }
       }
@@ -7212,6 +7585,7 @@ class AppUpdate {
       best = AppRelease(
           tag: tag,
           apkUrl: apk,
+          size: size,
           pageUrl: page.isEmpty ? 'https://github.com/$kUpdateRepo/releases' : page);
     }
     return best;
@@ -7268,119 +7642,106 @@ class AppUpdate {
       snack(context, 'مفيش نسخة تجريبية أحدث');
       return;
     }
+    final lbl = await _offerLabel(r, 'جرّبها');
+    if (!context.mounted) return;
     _dialogOpen = true;
     try {
       final go = await askYesNo(context, 'نسخة تجريبية ${r.tag} — جرّبها؟',
-          'النسخة اللي عندك v$kVersion. دي لسه متنشرتش للموظفين. بتتثبت فوق القديم وشغلك وملفاتك بيفضلوا زي ما هما.',
-          yes: 'جرّبها', no: 'لا');
+          'النسخة اللي عندك v$kVersion. دي لسه متنشرتش للموظفين. بتتثبت فوق القديم وشغلك وملفاتك بيفضلوا زي ما هما.${lbl.extra}',
+          yes: lbl.btn, no: 'لا');
       if (go && context.mounted) await _install(context, r);
     } finally {
       _dialogOpen = false;
     }
   }
 
-  static Future<Directory> _dir() async =>
-      Directory('${(await getTemporaryDirectory()).path}/a2r_update');
-
-  /// بنمسح ملفات التحديث القديمة (جوه كاش التطبيق بس).
-  static Future<void> _cleanup() async {
-    try {
-      final d = await _dir();
-      if (await d.exists()) await d.delete(recursive: true);
-    } catch (_) {}
-  }
-
   static Future<void> _install(BuildContext context, AppRelease r) async {
     final url = r.apkUrl;
     if (url == null) return;
     _downloading = true;
-    final progress = ValueNotifier<double?>(null);
+    await _UpdDl.pruneOlderThan(r.tag, (a, b) => a2rIsNewer(a, b));
+    final st = await _UpdDl.status(r.tag, url, r.size);
+    File? apk = st.done && st.path != null ? File(st.path!) : null;
+    var got = st.got;
+    var total = st.total;
     var cancelled = false;
-    HttpClient? client;
-    final nav = Navigator.of(context, rootNavigator: true);
-    unawaited(showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (c) => PopScope(
-        canPop: false,
-        child: Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            title: Text('بننزّل ${r.tag}'),
-            content: ValueListenableBuilder<double?>(
-              valueListenable: progress,
-              builder: (context, v, child) => Column(mainAxisSize: MainAxisSize.min, children: [
-                LinearProgressIndicator(value: v),
-                const SizedBox(height: 10),
-                Text(v == null ? 'استنى شوية...' : '${(v * 100).round()}%'),
-              ]),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  cancelled = true;
-                  client?.close(force: true);
-                },
-                child: const Text('إلغاء'),
+    if (apk == null) {
+      final progress =
+          ValueNotifier<double?>(total > 0 ? got / total : null);
+      HttpClient? client;
+      final nav = Navigator.of(context, rootNavigator: true);
+      unawaited(showDialog<void>(
+        context: context,
+        useRootNavigator: true,
+        barrierDismissible: false,
+        builder: (c) => PopScope(
+          canPop: false,
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              title: Text('بننزّل ${r.tag}'),
+              content: ValueListenableBuilder<double?>(
+                valueListenable: progress,
+                builder: (context, v, child) => Column(mainAxisSize: MainAxisSize.min, children: [
+                  LinearProgressIndicator(value: v),
+                  const SizedBox(height: 10),
+                  Text(v == null ? 'استنى شوية...' : '${(v * 100).round()}%'),
+                ]),
               ),
-            ],
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    cancelled = true; // وقف آمن: اللي نزل بيتحفظ وبيتكمل بعدين
+                    client?.close(force: true);
+                  },
+                  child: const Text('وقف واستكمل بعدين'),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    ));
-    File? apk;
-    try {
-      apk = await _download(url, r.tag, (p) => progress.value = p, (c) => client = c);
-    } catch (e, st) {
-      if (!cancelled) AppLog.e('update.download', e, st);
+      ));
+      try {
+        final res = await _UpdDl.download(
+          tag: r.tag,
+          url: url,
+          size: r.size,
+          onProgress: (p) => progress.value = p,
+          isCancelled: () => cancelled,
+          onClient: (c) => client = c,
+        );
+        apk = res.file;
+        got = res.got;
+        total = res.total;
+      } catch (e, st2) {
+        if (!cancelled) AppLog.e('update.download', e, st2);
+        final st3 = await _UpdDl.status(r.tag, url, r.size);
+        got = st3.got;
+        total = st3.total;
+        apk = st3.done && st3.path != null ? File(st3.path!) : null;
+      } finally {
+        nav.pop();
+        progress.dispose();
+      }
     }
-    nav.pop();
     _downloading = false;
-    progress.dispose();
-    if (cancelled || !context.mounted) return;
+    if (!context.mounted) return;
+    final pct = total > 0 ? (got * 100 ~/ total) : 0;
+    if (cancelled) {
+      snack(context,
+          'وقفنا التحميل عند $pct% — دوس «دوّر على تحديث» وهيكمل من مكانه');
+      return;
+    }
     if (apk == null) {
+      if (got > 0) {
+        snack(context,
+            'التحميل وقف عند $pct% — دوس «دوّر على تحديث» وهيكمل من مكانه');
+        return;
+      }
       await _offerBrowser(context, r, 'التنزيل ماكملش');
       return;
     }
     await _openInstaller(context, apk, r);
-  }
-
-  static Future<File> _download(String url, String tag, void Function(double?) onProgress,
-      void Function(HttpClient) onClient) async {
-    final dir = await _dir();
-    if (await dir.exists()) await dir.delete(recursive: true);
-    await dir.create(recursive: true);
-    final out = File('${dir.path}/A2R-$tag.apk');
-    final part = File('${out.path}.part');
-    final c = _client();
-    onClient(c);
-    try {
-      final req = await c.getUrl(Uri.parse(url)); // GitHub بيحوّل لرابط التنزيل: HttpClient بيتبعه لوحده
-      final res = await req.close().timeout(const Duration(seconds: 30));
-      if (res.statusCode != 200) {
-        await res.drain<void>().catchError((_) {});
-        throw HttpException('HTTP ${res.statusCode}');
-      }
-      final total = res.contentLength;
-      var got = 0;
-      final sink = part.openWrite();
-      try {
-        await for (final chunk in res.timeout(const Duration(seconds: 60))) {
-          sink.add(chunk);
-          got += chunk.length;
-          onProgress(total > 0 ? got / total : null);
-        }
-        await sink.flush();
-      } finally {
-        await sink.close();
-      }
-      if ((total > 0 && got != total) || got < 1024 * 1024) {
-        throw HttpException('APK ناقص ($got / $total)');
-      }
-      return await part.rename(out.path);
-    } finally {
-      c.close(force: true);
-    }
   }
 
   static Future<void> _openInstaller(BuildContext context, File apk, AppRelease r) async {
