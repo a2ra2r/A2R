@@ -324,6 +324,7 @@ enum ScanFilter {
   clean,
   adaptive, // Append only: existing saved filter indices stay valid.
   gentle, // Fast color-preserving enhancement, append only.
+  sheetAuto, // تحسين الشيت: تصوير مايل/إضاءة ضعيفة (أقوى من «إيصال»)، append only.
 }
 
 /// ترتيب وأسماء الفلاتر في الشاشة (الإيصالات الأول لأنها الأهم).
@@ -334,6 +335,7 @@ const kFilterOrder = <ScanFilter>[
   ScanFilter.thermal,
   ScanFilter.receiptBw,
   ScanFilter.adaptive,
+  ScanFilter.sheetAuto,
   ScanFilter.original,
   ScanFilter.gentle,
   ScanFilter.clean,
@@ -359,6 +361,7 @@ const kFilterLabels = <ScanFilter, String>{
   ScanFilter.lighten: 'تفتيح',
   ScanFilter.sharpen: 'حدة',
   ScanFilter.clean: 'تنضيف',
+  ScanFilter.sheetAuto: 'تحسين الشيت',
 };
 
 /// فلاتر الإيصال: بتعدي على _cleanJob (تقدير لون الورق وقسمة الصورة عليه) قبل أي مصفوفة ألوان.
@@ -366,7 +369,8 @@ bool isCleanFilter(ScanFilter f) =>
     f == ScanFilter.receipt ||
     f == ScanFilter.thermal ||
     f == ScanFilter.receiptBw ||
-    f == ScanFilter.clean;
+    f == ScanFilter.clean ||
+    f == ScanFilter.sheetAuto;
 
 /// الحراري الباهت وإيصال الأبيض والأسود بيستخدموا منحنى أقوى عشان الكتابة الخفيفة متختفيش.
 bool usesThermalClean(ScanFilter f) => f == ScanFilter.thermal || f == ScanFilter.receiptBw;
@@ -470,7 +474,7 @@ final _adaptiveCache = <String, ScanFilter>{};
 ScannerMode receiptScannerMode(ScanFilter filter,bool full) =>
     filter == ScanFilter.adaptive ? ScannerMode.base : (full ? ScannerMode.full : ScannerMode.base);
 
-const automaticReceiptFilters = <ScanFilter>{ScanFilter.receipt, ScanFilter.thermal, ScanFilter.receiptBw};
+const automaticReceiptFilters = <ScanFilter>{ScanFilter.receipt, ScanFilter.thermal, ScanFilter.receiptBw, ScanFilter.sheetAuto};
 /// One tiny-sample histogram. Select only the three receipt treatments requested.
 ScanFilter chooseImageFilter(Uint8List rgba, int w, int h) {
   final hist=List<int>.filled(256,0);
@@ -486,6 +490,9 @@ ScanFilter chooseImageFilter(Uint8List rgba, int w, int h) {
   }
   if(n<16)return ScanFilter.receipt;
   final low=_histPct(hist,n,.08),mid=_histPct(hist,n,.50),high=_histPct(hist,n,.92);
+  // إضاءة ضعيفة فعلاً/ظل تقيل: «تحسين الشيت» الأقوى (تطبيع محلي أوسع + تباين وحدة أعلى).
+  // الأصل بيتحفظ دايماً (baseOf) والموظف يقدر يغيّر الفلتر أو يقارن بالأصل قبل الحفظ.
+  if(mid<150 || high<185)return ScanFilter.sheetAuto;
   // Warm/shadowed receipts need local paper normalization, not a mild RGB tint.
   if(colored/n>.07 || mid<170 || high<205)return ScanFilter.receipt;
   // Faint ink: use the thermal curve, without the harder photocopy threshold.
@@ -714,6 +721,7 @@ List<double> editMatrix(ScanFilter f, double contrast, double brightness, [List<
     case ScanFilter.adaptive: // Resolved before preview/render; identity is the safe fallback.
     case ScanFilter.original:
     case ScanFilter.receipt: // المعالجة الحقيقية في _cleanJob، والمصفوفة هنا للتباين والسطوع بس
+    case ScanFilter.sheetAuto:
     case ScanFilter.thermal:
     case ScanFilter.clean:
     case ScanFilter.sharpen: // الحدة بتتطبق في _sharpenJob
@@ -829,7 +837,11 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
   final photocopy = (a['photocopy'] as bool?) ?? false;
   final th = (a['th'] as bool?) ?? false; // Thermal paper: finer background grid and its own smooth curve.
   final plain = (a['plain'] as bool?) ?? false; // تنضيف بس: إزالة ظلال وإضاءة من غير منحنى ألوان
-  final bs = math.max(th ? 12 : 16, (math.max(w, h) / (th ? 48 : 40)).round());
+  // «تحسين الشيت»: بلاطات أكبر (خلفية أنعم فالظل المتدرج بيروح من غير هالة حوالين الإيصالات)
+  // + تقدير ورق أفتح + منحنى تباين وحدة أقوى. اتعاير محلياً على صفحات حقيقية مُضعّفة صناعياً
+  // (إضاءة ضعيفة/ظل/دفء/ضبابية): تباين وحدة أعلى من «إيصال» بحوالي ٨-١٠٪.
+  final sheet = (a['sheet'] as bool?) ?? false;
+  final bs = math.max(th ? 12 : 16, (math.max(w, h) / (th ? 48 : (sheet ? 24 : 40))).round());
   final gw = (w + bs - 1) ~/ bs, gh = (h + bs - 1) ~/ bs;
   final bg = List.generate(3, (_) => List<double>.filled(gw * gh, 255.0));
   final hist = List<int>.filled(256, 0);
@@ -845,7 +857,7 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
           hist[(src[i] * 54 + src[i + 1] * 183 + src[i + 2] * 19) >> 8]++;
         }
       }
-      final target = ((x1 - x0) * (y1 - y0) * 0.8).floor();
+      final target = ((x1 - x0) * (y1 - y0) * (sheet ? 0.85 : 0.8)).floor();
       var acc = 0, thr = 255;
       for (var t = 0; t < 256; t++) {
         acc += hist[t];
@@ -899,8 +911,8 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
 
   // One smooth tone curve after local paper normalization. No stacked
   // thermal + threshold curve, and no discontinuity around pale strokes.
-  final wp = th ? 242.0 : (plain ? 255.0 : 238.0);
-  final gam = photocopy ? 1.25 : (th ? 1.65 : (plain ? 1.0 : 1.25));
+  final wp = th ? 242.0 : (plain ? 255.0 : (sheet ? 235.0 : 238.0));
+  final gam = photocopy ? 1.25 : (th ? 1.65 : (plain ? 1.0 : (sheet ? 1.35 : 1.25)));
   final black = photocopy ? 45.0 : 0.0;
   final lut = List<int>.generate(256, (i) {
     final t = ((i - black) / (wp - black)).clamp(0.0, 1.0);
@@ -959,7 +971,7 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
   }
 
   // حدة ذكية تحسّن النص وتمنع تشويش الورق الأبيض
-  final k = th ? 0.30 : (plain ? 0.15 : 0.35);
+  final k = th ? 0.30 : (plain ? 0.15 : (sheet ? 0.45 : 0.35));
   final cp = Uint8List.fromList(out);
   final row = w * 4;
   for (var y = 1; y < h - 1; y++) {
@@ -978,7 +990,8 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
 
 /// بتطبّق فلتر الإيصال على ui.Image وبترجّع صورة جديدة (الأصلية مبتتمسحش).
 Future<ui.Image> cleanUiImage(ui.Image img,
-    {bool gray = false, bool thermal = false, bool plain = false, bool photocopy = false}) async {
+    {bool gray = false, bool thermal = false, bool plain = false, bool photocopy = false,
+     bool sheet = false}) async {
   final w = img.width, h = img.height;
   final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
   if (bd == null) throw Exception('تعذر قراءة الصورة');
@@ -990,6 +1003,7 @@ Future<ui.Image> cleanUiImage(ui.Image img,
     'gray': gray,
     'th': thermal,
     'photocopy': photocopy,
+    'sheet': sheet,
   });
   final comp = Completer<ui.Image>();
   ui.decodeImageFromPixels(rgba, w, h, ui.PixelFormat.rgba8888, comp.complete);
@@ -1020,7 +1034,8 @@ Future<Uint8List> applyFilter(Uint8List bytes, ScanFilter f,
     ui.Image out;
     if (isCleanFilter(f)) {
       final c = await cleanUiImage(img, thermal: usesThermalClean(f),
-          plain: f == ScanFilter.clean, photocopy: f == ScanFilter.receiptBw);
+          plain: f == ScanFilter.clean, photocopy: f == ScanFilter.receiptBw,
+          sheet: f == ScanFilter.sheetAuto);
       out = c;
     } else {
       final raw = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
@@ -1143,6 +1158,25 @@ Map<String, dynamic> _qualityJob(Map<String, dynamic> a) {
     }
   }
   final satFrac = rn == 0 ? 0.0 : sat / rn;
+  // تفاوت الظل: متوسط سطوع أرباع نص الصورة. ظل إيد/موبايل على جزء من الشيت
+  // بينزّل ربع عن الباقي جامد، بينما الكتابة لوحدها متعملش فرق بالحجم ده.
+  final qSum = List<double>.filled(4, 0);
+  final qCnt = List<int>.filled(4, 0);
+  final mx = (x0 + x1) ~/ 2, my = (y0 + y1) ~/ 2;
+  for (var y = y0; y < y1; y++) {
+    for (var x = x0; x < x1; x++) {
+      final qi = (y >= my ? 2 : 0) + (x >= mx ? 1 : 0);
+      qSum[qi] += lum[y * w + x];
+      qCnt[qi]++;
+    }
+  }
+  var quadMin = 255.0, quadMax = 0.0;
+  for (var i = 0; i < 4; i++) {
+    if (qCnt[i] == 0) continue;
+    final m = qSum[i] / qCnt[i];
+    if (m < quadMin) quadMin = m;
+    if (m > quadMax) quadMax = m;
+  }
   return <String, dynamic>{
     'p90': p90,
     'sharp': sharp,
@@ -1150,11 +1184,13 @@ Map<String, dynamic> _qualityJob(Map<String, dynamic> a) {
     'tiles': ratios.length,
     'sat': satFrac,
     'p75': p75,
+    'quadMin': quadMin,
+    'quadMax': quadMax,
   };
 }
 
 /// قرار التحذير من نتيجة الفحص (منفصل عشان يتجرّب لوحده).
-String? qualityVerdict(Map<String, dynamic> r) {
+String? qualityVerdict(Map<String, dynamic> r, {bool sheet = false}) {
   final p90 = r['p90'] as int;
   final sharp = (r['sharp'] as num?)?.toDouble();
   final aniso = (r['aniso'] as num?)?.toDouble();
@@ -1170,15 +1206,70 @@ String? qualityVerdict(Map<String, dynamic> r) {
   if (sat >= 0.01 && sat < 0.6 && p75 < 240) {
     return 'في لمعة على الورقة ممكن تمسح أرقام. ميّل الموبايل شوية أو اطفي الكشاف وصوّر تاني';
   }
+  // ظل على جزء من الشيت (لصور الإيصالات بس، عشان مكتب غامق في صورة باتش مينبّهش على الفاضي).
+  // تنبيه بس: «تحسين الشيت» بيعالج أغلبه، والموظف يقدر يكمّل زي ما هو.
+  if (sheet) {
+    final qMin = (r['quadMin'] as num?)?.toDouble();
+    final qMax = (r['quadMax'] as num?)?.toDouble();
+    if (qMin != null && qMax != null && qMax - qMin > 70 && qMin < 150 && qMax > 200) {
+      return 'في ظل على جزء من الشيت. لو الأرقام باينة كمّل، وفلتر «تحسين الشيت» هيظبطه، أو صوّر من غير ما إيدك/الموبايل يعملوا ظل';
+    }
+  }
+  return null;
+}
+
+/// تنبيه دقة الشيت: أصغر ضلع أقل من كده الأرقام الصغيرة في ١٠-١٥ إيصال بتضعف في العدّ.
+/// null = الدقة كفاية. تنبيه بس، مبيمنعش الحفظ ولا الإرسال.
+String? sheetResolutionHint(int w, int h) {
+  if (w <= 0 || h <= 0) return null;
+  if (math.min(w, h) >= 1300) return null;
+  return 'دقة الصورة قليلة ($w×$h) والأرقام الصغيرة ممكن متتقراش. قرّب الموبايل من الشيت أو صوّر بكاميرا A2R بأقصى دقة';
+}
+
+/// إرشاد تأطير حي من أركان الورقة المكتشفة (TL,TR,BR,BL كنسب 0..1 من المعاينة).
+/// [aspect] = عرض المعاينة/طولها عشان زاوية الميل تتحسب صح. بيرجّع إرشاد واحد
+/// بالأولوية (حافة مقصوصة ← بعيد ← منظور/ميل ← لفّة) أو null لو التأطير تمام.
+/// إرشاد بس: مبيمنعش التصوير ولا التصوير التلقائي.
+String? sheetGuideHint(List<Offset>? q, {double aspect = 0.5}) {
+  if (q == null || q.length != 4) return null;
+  var minX = 1.0, minY = 1.0, maxX = 0.0, maxY = 0.0;
+  for (final o in q) {
+    minX = math.min(minX, o.dx);
+    minY = math.min(minY, o.dy);
+    maxX = math.max(maxX, o.dx);
+    maxY = math.max(maxY, o.dy);
+  }
+  if (minX < 0.02 || minY < 0.02 || maxX > 0.98 || maxY > 0.98) {
+    return 'الورقة لازقة في حرف الشاشة — بعّد الموبايل سنة عشان الحواف متتقصش';
+  }
+  final topW = (q[1] - q[0]).distance, botW = (q[2] - q[3]).distance;
+  final leftH = (q[3] - q[0]).distance, rightH = (q[2] - q[1]).distance;
+  final wAvg = (topW + botW) / 2;
+  if (wAvg < 0.62) {
+    return 'قرّب الموبايل شوية وخلّي الشيت يملأ الإطار — كده الأرقام هتطلع أوضح';
+  }
+  double ratio(double a, double b) =>
+      (math.max(a, b) - math.min(a, b)) / math.max(0.01, math.max(a, b));
+  if (ratio(topW, botW) > 0.12 || ratio(leftH, rightH) > 0.12) {
+    return 'الموبايل مايل على الورقة — خلّيه موازي للمكتب ووسّط الشيت في الإطار';
+  }
+  final ang = math.atan2(q[1].dy - q[0].dy, (q[1].dx - q[0].dx) * aspect).abs();
+  if (ang > 0.07) {
+    return 'الشيت ملفوف سنة — عدّله أو لفّ الموبايل عشان الصفوف تبقى مستقيمة';
+  }
   return null;
 }
 
 /// فحص سريع بعد التصوير داخل Isolate (بدون تجميد الواجهة): بيرجّع رسالة تحذير أو null لو الصورة تمام.
 /// بيتعمل على نسخة لحد 1200 بكسل (مش 400) عشان الكلام الصغير في الإيصال يبان لو مهزوز.
-Future<String?> qualityWarning(String path) async {
+Future<String?> qualityWarning(String path, {bool sheet = false}) async {
   try {
     final raw = await File(path).readAsBytes();
     final sz = await imageSize(raw);
+    if (sheet) {
+      final res = sheetResolutionHint(sz.w, sz.h);
+      if (res != null) return res;
+    }
     final img = await decodeImage(raw, maxWidth: sz.w > 1200 ? 1200 : null);
     final w = img.width, h = img.height;
     final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
@@ -1192,7 +1283,7 @@ Future<String?> qualityWarning(String path) async {
     AppLog.i('quality ${w}x$h p90=${r['p90']} sharp=${(r['sharp'] as num?)?.toStringAsFixed(2)} '
         'aniso=${(r['aniso'] as num?)?.toStringAsFixed(2)} tiles=${r['tiles']} '
         'sat=${((r['sat'] as num) * 100).toStringAsFixed(1)}% p75=${r['p75']}');
-    return qualityVerdict(r);
+    return qualityVerdict(r, sheet: sheet);
   } catch (e, st) {
     AppLog.e('qualityWarning', e, st);
     return null;
@@ -5820,13 +5911,13 @@ Future<bool> preSendCheckReceipts(BuildContext context, Session s, List<String> 
     final hidden = <int>[];
     await _runWithProgress<void>(context, 'بنراجع الإيصالات...', () async {
       for (var i = 0; i < imgs.length; i++) {
-        final q = await qualityWarning(imgs[i]);
+        final q = await qualityWarning(imgs[i], sheet: true);
         if (q != null) blur.putIfAbsent(q, () => []).add(i + 1);
         if (await Store.noTag(imgs[i])) hidden.add(i + 1);
         await Future<void>.delayed(Duration.zero); // عشان الدايلوج يفضل بيتحرك
       }
     });
-    blur.forEach((msg, nums) => w.add('إيصال رقم ${nums.join('، ')}: $msg'));
+    blur.forEach((msg, nums) => w.add('صفحة ${nums.join('، ')}: $msg'));
     if (hidden.isNotEmpty) {
       w.add('إيصال رقم ${hidden.join('، ')}: من غير ورقة البيانات (الاسم والوحدة)');
     }
@@ -10127,8 +10218,41 @@ class _BatchScreenState extends State<BatchScreen> {
 // =====================================================================
 
 /// إعدادات التعديل المحفوظة لكل صورة (عشان إعادة التعديل تبدأ من الأصل).
+/// «فلتر منطقة»: مستطيل واحد بإعداداته (تباين/إضاءة/حدة) بيطبق جواه بس بحواف ناعمة.
+/// الإحداثيات نسب 0..1 من الصورة بعد التدوير (نفس فضاء quad)، فبيفضل مكانه بعد القص/المنظور.
+class LocalAdjust {
+  double l, t, r, b;
+  double contrast; // -0.5 .. 1 (زي العام)
+  double brightness; // -1 .. 1
+  double sharp; // 0 .. 1
+  LocalAdjust(this.l, this.t, this.r, this.b,
+      {this.contrast = 0.35, this.brightness = 0.12, this.sharp = 0.5});
+  LocalAdjust copy() =>
+      LocalAdjust(l, t, r, b, contrast: contrast, brightness: brightness, sharp: sharp);
+  List<double> encode() => [l, t, r, b, contrast, brightness, sharp];
+  static LocalAdjust? decode(Object? v) {
+    if (v is! List || v.length != 7) return null;
+    final d = [for (final e in v) (e as num).toDouble()];
+    if (d.any((x) => !x.isFinite)) return null;
+    final l = d[0].clamp(0.0, 0.98).toDouble(), t = d[1].clamp(0.0, 0.98).toDouble();
+    final r = d[2].clamp(l + 0.02, 1.0).toDouble(), b = d[3].clamp(t + 0.02, 1.0).toDouble();
+    return LocalAdjust(l, t, r, b,
+        contrast: d[4].clamp(-0.5, 1.0).toDouble(),
+        brightness: d[5].clamp(-1.0, 1.0).toDouble(),
+        sharp: d[6].clamp(0.0, 1.0).toDouble());
+  }
+
+  /// لف المستطيل مع لف الصورة ٩٠° (cw=true مع عقارب الساعة).
+  LocalAdjust turned(bool cw) => cw
+      ? LocalAdjust(1 - b, l, 1 - t, r,
+          contrast: contrast, brightness: brightness, sharp: sharp)
+      : LocalAdjust(t, 1 - r, b, 1 - l,
+          contrast: contrast, brightness: brightness, sharp: sharp);
+}
+
 class EditParams {
   final List<Offset>? quad; // TL,TR,BR,BL كنسب من الصورة بعد التدوير
+  final List<LocalAdjust> areas; // مناطق «فلتر منطقة» (فاضية = مفيش)
   final int turns; // لفّات 90 درجة مع عقارب الساعة
   final double angle; // تدوير دقيق بالدرجات
   final ScanFilter filter;
@@ -10138,6 +10262,7 @@ class EditParams {
   final List<double>? levels; // مستويات التحسين التلقائي
   const EditParams({
     this.quad,
+    this.areas = const [],
     this.turns = 0,
     this.angle = 0,
     this.filter = ScanFilter.original,
@@ -10159,6 +10284,7 @@ class EditParams {
         'b': brightness,
         if (sharp > 0) 's': sharp,
         if (levels != null) 'lv': levels,
+        if (areas.isNotEmpty) 'la': [for (final a in areas) a.encode()],
       });
 
   static EditParams? decode(String? s) {
@@ -10183,6 +10309,12 @@ class EditParams {
         levels: (m['lv'] is List && (m['lv'] as List).length == 4)
             ? [for (final e in (m['lv'] as List)) (e as num).toDouble()]
             : null,
+        areas: (m['la'] is List)
+            ? [
+                for (final e in (m['la'] as List).take(8))
+                  if (LocalAdjust.decode(e) != null) LocalAdjust.decode(e)!
+              ]
+            : const [],
       );
     } catch (e, st) {
       AppLog.e('EditParams.decode', e, st);
@@ -11102,6 +11234,26 @@ class _A4GuidePainter extends CustomPainter {
       Path.combine(PathOperation.difference, outer, inner),
       Paint()..color = Colors.black.withValues(alpha: 0.32),
     );
+    // شبكة الشيت: ٣ أعمدة × ٥ صفوف (حتى ١٥ إيصال) بخطوط خفيفة لمحاذاة الصفوف والأعمدة،
+    // وإطار داخلي صغير = هامش أمان، الإيصالات كلها تبقى جواه.
+    final gridPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.20)
+      ..strokeWidth = 1;
+    for (var i = 1; i < 3; i++) {
+      final x = rect.left + rect.width * i / 3;
+      canvas.drawLine(Offset(x, rect.top), Offset(x, rect.bottom), gridPaint);
+    }
+    for (var i = 1; i < 5; i++) {
+      final y = rect.top + rect.height * i / 5;
+      canvas.drawLine(Offset(rect.left, y), Offset(rect.right, y), gridPaint);
+    }
+    canvas.drawRect(
+      rect.deflate(math.min(rect.width, rect.height) * 0.03),
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.35)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+    );
     // حدود الإطار
     canvas.drawRect(
       rect,
@@ -11234,6 +11386,77 @@ const kDelete = '__delete__'; // حذف الصفحة الحالية
 const kAllPrefix = '__all__'; // __all__|<EditParams json>|<path>: حفظ الصفحة الحالية وتطبيق الفلتر على كل الصفحات
 const kNavPrefix = '__nav__'; // __nav__|next|<path> أو __nav__|prev|<path>: انتقال لصفحة تانية بعد حفظ التعديل
 
+/// تطبيق «فلتر منطقة» على صورة RGBA جاهزة (بعد الفلتر العام): كل منطقة بتعدّل
+/// التباين/الإضاءة/الحدة جواها بس، بوزن ناعم (feather) حوالين الحواف فمفيش خط فاصل.
+/// مكان المنطقة بيتحسب بإرجاع كل بكسل ناتج لإحداثيات الصورة الأصلية (نفس حساب _warpJob:
+/// homography + تدوير دقيق)، فالمنطقة بتفضل فوق نفس الكلام حتى بعد قص منظور مايل.
+/// للمعاينة: sw=ow و hm هوية و theta=0.
+Uint8List localAdjustJob(Map<String, dynamic> a) {
+  var src = a['src'] as Uint8List;
+  final sw = a['sw'] as int, sh = a['sh'] as int;
+  final ow = a['ow'] as int, oh = a['oh'] as int;
+  final theta = (a['theta'] as num).toDouble();
+  final hm = (a['h'] as List).cast<double>();
+  final areas = (a['areas'] as List).map((e) => (e as List).cast<double>()).toList();
+  if (areas.isEmpty || ow < 2 || oh < 2) return src;
+  final cx = sw / 2, cy = sh / 2;
+  final cs = math.cos(theta), sn = math.sin(theta);
+  double smooth(double x) {
+    final t = x.clamp(0.0, 1.0).toDouble();
+    return t * t * (3 - 2 * t);
+  }
+
+  for (final ar in areas) {
+    final l = ar[0], t = ar[1], r = ar[2], b = ar[3];
+    final con = ar[4], bri = ar[5], shp = ar[6];
+    if (con == 0 && bri == 0 && shp == 0) continue;
+    final k = (shp * 0.8).clamp(0.0, 0.9).toDouble();
+    // عرض التنعيم: ٢٪ من الصورة أو ربع أصغر ضلع في المنطقة، أيهما أصغر
+    final feather = math.min(0.02, 0.25 * math.min(r - l, b - t));
+    final base = Uint8List.fromList(src);
+    final out = Uint8List.fromList(src);
+    for (var j = 0; j < oh; j++) {
+      final v = oh > 1 ? j / (oh - 1) : 0.0;
+      for (var i = 0; i < ow; i++) {
+        final u = ow > 1 ? i / (ow - 1) : 0.0;
+        final den = hm[6] * u + hm[7] * v + 1;
+        final X = (hm[0] * u + hm[1] * v + hm[2]) / den;
+        final Y = (hm[3] * u + hm[4] * v + hm[5]) / den;
+        final dx = X - cx, dy = Y - cy;
+        final nx = (cx + cs * dx + sn * dy) / sw;
+        final ny = (cy - sn * dx + cs * dy) / sh;
+        // مسافة موقّعة من المستطيل (موجبة جواه)
+        final ddx = math.min(nx - l, r - nx);
+        final ddy = math.min(ny - t, b - ny);
+        final d = (ddx < 0 || ddy < 0)
+            ? -math.sqrt(math.pow(math.min(ddx, 0), 2) + math.pow(math.min(ddy, 0), 2))
+            : math.min(ddx, ddy);
+        if (d <= -feather) continue;
+        final wgt = feather <= 0 ? 1.0 : smooth((d + feather) / (2 * feather));
+        if (wgt <= 0) continue;
+        final o = (j * ow + i) * 4;
+        final row = ow * 4;
+        for (var c = 0; c < 3; c++) {
+          final idx = o + c;
+          var val = (1 + con) * (base[idx] - 127.5) + 127.5 + bri * 100;
+          if (k > 0 && i > 0 && i < ow - 1 && j > 0 && j < oh - 1) {
+            val += k *
+                (4 * base[idx] -
+                    base[idx - 4] -
+                    base[idx + 4] -
+                    base[idx - row] -
+                    base[idx + row]);
+          }
+          final adj = val < 0 ? 0.0 : (val > 255 ? 255.0 : val);
+          out[idx] = (base[idx] * (1 - wgt) + adj * wgt).round().clamp(0, 255).toInt();
+        }
+      }
+    }
+    src = out;
+  }
+  return src;
+}
+
 /// دمج كل خطوات معالجة الصورة (منظور + فلتر إيصال + ألوان + حدة + قص هوامش) في Isolate واحد
 /// بدل 4 Isolates منفصلة — أسرع بكتير واستهلاك رامات أقل بـ 50%.
 Map<String, dynamic> _renderPipelineJob(Map<String, dynamic> a) {
@@ -11246,6 +11469,7 @@ Map<String, dynamic> _renderPipelineJob(Map<String, dynamic> a) {
   final plain = (a['plain'] as bool?) ?? false;
   final postMatrix = a['postMatrix'] as List<double>?;
   final photocopy = (a['photocopy'] as bool?) ?? false;
+  final sheet = (a['sheet'] as bool?) ?? false;
   final sk = (a['sk'] as num).toDouble();
   final doTrim = a['doTrim'] as bool;
 
@@ -11281,6 +11505,7 @@ Map<String, dynamic> _renderPipelineJob(Map<String, dynamic> a) {
       'th': thermal,
       'plain': plain,
       'photocopy': photocopy,
+      'sheet': sheet,
     });
     if (postMatrix != null) {
       rgba = _matrixJob(<String, dynamic>{'src': rgba, 'm': postMatrix});
@@ -11288,6 +11513,19 @@ Map<String, dynamic> _renderPipelineJob(Map<String, dynamic> a) {
   }
   if (sk > 0) {
     rgba = _sharpenJob(<String, dynamic>{'src': rgba, 'w': w, 'h': h, 'k': sk});
+  }
+  final localAreas = (a['areas'] as List?) ?? const [];
+  if (localAreas.isNotEmpty) {
+    rgba = localAdjustJob(<String, dynamic>{
+      'src': rgba,
+      'sw': sw,
+      'sh': sh,
+      'ow': w,
+      'oh': h,
+      'theta': a['theta'],
+      'h': a['h'],
+      'areas': localAreas,
+    });
   }
   if (clean && doTrim) {
     final tr = _trimJob(<String, dynamic>{'src': rgba, 'w': w, 'h': h});
@@ -11369,11 +11607,13 @@ Future<String> renderEditedPage(String path, String prefix, EditParams e,
       'clean': clean,
       'thermal': usesThermalClean(filter),
       'photocopy': filter == ScanFilter.receiptBw,
+      'sheet': filter == ScanFilter.sheetAuto,
       'plain': filter == ScanFilter.clean,
       'postMatrix': (clean && (contrast != 0 || brightness != 0))
           ? editMatrix(filter, contrast, brightness)
           : null,
       'sk': effSharpness(filter, sharp),
+      'areas': [for (final ar in e.areas) ar.encode()],
       'doTrim': doTrim,
     });
     final rgba = res['rgba'] as Uint8List;
@@ -11416,7 +11656,8 @@ Future<String> renderEditedPage(String path, String prefix, EditParams e,
             contrast: contrast,
             brightness: brightness,
             sharp: sharp,
-            levels: levels));
+            levels: levels,
+            areas: e.areas));
     if (safe) await sp.setBool('apply_safe', false);
     AppLog.i('apply done');
     return nf.path;
@@ -11435,9 +11676,11 @@ class _EditSnap {
   final double angle;
   final ScanFilter filter;
   final double contrast, brightness, sharp;
+  final List<LocalAdjust> areas;
   final String sig;
   _EditSnap(this.quad, this.turns, this.angle, this.filter, this.contrast, this.brightness,
-      this.sharp, this.sig);
+      this.sharp, this.sig,
+      [this.areas = const []]);
 }
 
 class _GridPainter extends CustomPainter {
@@ -11579,6 +11822,15 @@ class _EditorPageState extends State<EditorPage> {
   int _cleanedMode = 0;
   int _cleanGen = 0;
   double sharp = 0; // حدة يدوية 0..1
+  // «فلتر منطقة»: مناطق مستطيلة بإعداداتها، والمختارة دلوقتي (-1 = مفيش)
+  List<LocalAdjust> areas = [];
+  int _selArea = -1;
+  int _areaDrag = -1; // 0..3 زوايا المنطقة، 4 تحريكها، 5 رسم منطقة جديدة
+  Offset _areaAnchor = Offset.zero;
+  ui.Image? _localImg; // معاينة بعد تطبيق المناطق على الصورة المعروضة
+  ui.Image? _localBase;
+  int _localGen = 0;
+  Timer? _localTimer;
   List<double>? levels; // مستويات التحسين التلقائي (بتتحسب مرة واحدة من نسخة مصغرة)
   ui.Image? sharpImg; // نسخة المعاينة بعد الحدة (بتتحدّث لما السلايدر يقف)
   ui.Image? _sharpBase; // الصورة اللي اتحسبت منها sharpImg
@@ -11596,7 +11848,8 @@ class _EditorPageState extends State<EditorPage> {
     final sg = _sig();
     if (_hi >= 0 && _hist[_hi].sig == sg) return;
     _hist.removeRange(_hi + 1, _hist.length);
-    _hist.add(_EditSnap(List.of(quad), turns, angle, filter, contrast, brightness, sharp, sg));
+    _hist.add(_EditSnap(List.of(quad), turns, angle, filter, contrast, brightness, sharp, sg,
+        [for (final a in areas) a.copy()]));
     if (_hist.length > 40) _hist.removeAt(0);
     _hi = _hist.length - 1;
     if (mounted) setState(() {});
@@ -11613,7 +11866,10 @@ class _EditorPageState extends State<EditorPage> {
       contrast = s.contrast;
       brightness = s.brightness;
       sharp = s.sharp;
+      areas = [for (final a in s.areas) a.copy()];
+      if (_selArea >= areas.length) _selArea = areas.length - 1;
     });
+    _makeLocal();
     if (turnsChanged) {
       _loadView();
     } else if (filterChanged) {
@@ -11680,17 +11936,24 @@ class _EditorPageState extends State<EditorPage> {
           if (_peek) setState(() => _peek = false);
         },
         child: Tooltip(
-          message: 'اضغط مطوّلاً لرؤية الأصل',
+          message: 'اضغط مطوّلاً لرؤية الأصل (قبل التحسين)',
           child: Padding(
-            padding: const EdgeInsets.all(10),
-            child: Icon(Icons.compare_rounded, color: _peek ? kAccent : null),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Icon(Icons.compare_rounded, color: _peek ? kAccent : null),
+              Text(_peek ? 'الأصل' : 'قبل/بعد',
+                  style: TextStyle(fontSize: 9.5, color: _peek ? kAccent : null)),
+            ]),
           ),
         ),
       );
 
   /// وضع التنضيف: 0 إيصال، 1 حراري، 2 تنضيف، 3 فوتوكوبي مستقل.
-  static int _cleanModeOf(ScanFilter f) =>
-      f == ScanFilter.clean ? 2 : (f == ScanFilter.receiptBw ? 3 : (usesThermalClean(f) ? 1 : 0));
+  static int _cleanModeOf(ScanFilter f) => f == ScanFilter.clean
+      ? 2
+      : (f == ScanFilter.receiptBw
+          ? 3
+          : (f == ScanFilter.sheetAuto ? 4 : (usesThermalClean(f) ? 1 : 0)));
   bool get _cleanReady =>
       isCleanFilter(filter) && cleaned != null && _cleanedMode == _cleanModeOf(filter);
   ui.Image get _base => _cleanReady ? cleaned! : view!;
@@ -11698,9 +11961,68 @@ class _EditorPageState extends State<EditorPage> {
 
   ui.Image get _shown {
     final b = _base;
+    if (areas.isNotEmpty && _localImg != null && identical(_localBase, b)) return _localImg!;
     return (effSharpness(filter, sharp) > 0 && sharpImg != null && identical(_sharpBase, b))
         ? sharpImg!
         : b;
+  }
+
+  /// معاينة «فلتر منطقة» على الصورة المعروضة (بعد الفلتر العام) في Isolate.
+  /// الأصل مبيتلمسش؛ الحفظ بيرسم من الأصل بنفس الوظيفة. قبل/بعد = زر المقارنة.
+  void _makeLocal({bool debounce = false}) {
+    _localTimer?.cancel();
+    if (debounce) {
+      _localTimer = Timer(const Duration(milliseconds: 140), () => _makeLocal());
+      return;
+    }
+    final gen = ++_localGen;
+    if (areas.isEmpty || view == null) {
+      final old = _localImg;
+      if (old != null && mounted) {
+        setState(() {
+          _localImg = null;
+          _localBase = null;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+      }
+      return;
+    }
+    final b = _base;
+    final snapshot = [for (final a in areas) a.encode()];
+    () async {
+      try {
+        final bd = await b.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (bd == null || !mounted || gen != _localGen) return;
+        final rgba = await compute(localAdjustJob, <String, dynamic>{
+          'src': _bytesOf(bd),
+          'sw': b.width,
+          'sh': b.height,
+          'ow': b.width,
+          'oh': b.height,
+          'theta': 0.0,
+          'h': _homography([
+            Offset.zero,
+            Offset(b.width.toDouble(), 0),
+            Offset(b.width.toDouble(), b.height.toDouble()),
+            Offset(0, b.height.toDouble()),
+          ]),
+          'areas': snapshot,
+        });
+        final img = await _imageFromRgba(rgba, b.width, b.height);
+        if (!mounted || gen != _localGen || !identical(b, _base)) {
+          img.dispose();
+          return;
+        }
+        final old = _localImg;
+        setState(() {
+          _localImg = img;
+          _localBase = b;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) => old?.dispose());
+      } catch (e, st) {
+        AppLog.e('editor.localPreview', e, st);
+      }
+    }();
   }
 
   @override
@@ -11846,6 +12168,8 @@ class _EditorPageState extends State<EditorPage> {
   @override
   void dispose() {
     _detailTimer?.cancel();
+    _localTimer?.cancel();
+    _localImg?.dispose();
     _tagImg?.dispose();
     view?.dispose();
     cleaned?.dispose();
@@ -11860,7 +12184,7 @@ class _EditorPageState extends State<EditorPage> {
     final th = usesThermalClean(filter);
     try {
       final c = await cleanUiImage(v, thermal: th, plain: filter == ScanFilter.clean,
-          photocopy: filter == ScanFilter.receiptBw);
+          photocopy: filter == ScanFilter.receiptBw, sheet: filter == ScanFilter.sheetAuto);
       if (!mounted || gen != _cleanGen || view != v) {
         c.dispose();
         return;
@@ -11872,6 +12196,7 @@ class _EditorPageState extends State<EditorPage> {
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => old?.dispose());
       _resharp();
+      _makeLocal();
     } catch (e, st) {
       AppLog.e('_makeClean', e, st);
     }
@@ -12023,6 +12348,7 @@ class _EditorPageState extends State<EditorPage> {
       } else {
         _resharp();
       }
+      _makeLocal();
       if (filter == ScanFilter.auto && levels == null) _makeLevels();
       _mark();
     } catch (e, st) {
@@ -12070,6 +12396,8 @@ class _EditorPageState extends State<EditorPage> {
         brightness = e.brightness;
         sharp = e.sharp;
         levels = e.levels;
+        areas = [for (final a in e.areas) a.copy()];
+        _selArea = areas.isEmpty ? -1 : 0;
         if (e.quad != null && _quadConvex(e.quad!)) quad = List.of(e.quad!);
       }
       if ((e == null || e.quad == null) && _lastScanManual) {
@@ -12102,7 +12430,7 @@ class _EditorPageState extends State<EditorPage> {
   // ---------- اللمس ----------
 
   String _sig() =>
-      '${quad.map((o) => '${o.dx.toStringAsFixed(4)},${o.dy.toStringAsFixed(4)}').join(';')}|$turns|${angle.toStringAsFixed(2)}|${filter.name}|${contrast.toStringAsFixed(2)}|${brightness.toStringAsFixed(2)}|${sharp.toStringAsFixed(2)}';
+      '${quad.map((o) => '${o.dx.toStringAsFixed(4)},${o.dy.toStringAsFixed(4)}').join(';')}|$turns|${angle.toStringAsFixed(2)}|${filter.name}|${contrast.toStringAsFixed(2)}|${brightness.toStringAsFixed(2)}|${sharp.toStringAsFixed(2)}|${areas.map((a) => a.encode().map((v) => v.toStringAsFixed(3)).join(',')).join(';')}';
 
   bool _quadFull() {
     for (var i = 0; i < 4; i++) {
@@ -12201,6 +12529,79 @@ class _EditorPageState extends State<EditorPage> {
     setState(() => quad = q);
   }
 
+  Offset _toImg(Offset p, Size s) {
+    final pan = _clampPan(_pan, s);
+    return Offset(((p.dx - pan.dx) / _zm / s.width).clamp(0.0, 1.0).toDouble(),
+        ((p.dy - pan.dy) / _zm / s.height).clamp(0.0, 1.0).toDouble());
+  }
+
+  /// بداية لمس في تبويب «فلتر منطقة»: زاوية منطقة مختارة ← تحريكها ← اختيار منطقة
+  /// تانية وتحريكها ← رسم منطقة جديدة بالسحب. مفيش حاجة بتتمنع، والتراجع موجود.
+  void _areaDown(Offset p, Size s) {
+    final n = _toImg(p, s);
+    final pan = _clampPan(_pan, s);
+    Offset px(double x, double y) => Offset(x * s.width * _zm + pan.dx, y * s.height * _zm + pan.dy);
+    if (_selArea >= 0 && _selArea < areas.length) {
+      final a = areas[_selArea];
+      final corners = [px(a.l, a.t), px(a.r, a.t), px(a.r, a.b), px(a.l, a.b)];
+      for (var i = 0; i < 4; i++) {
+        if ((corners[i] - p).distance < 44) {
+          setState(() => _areaDrag = i);
+          return;
+        }
+      }
+    }
+    for (var i = areas.length - 1; i >= 0; i--) {
+      final a = areas[i];
+      if (n.dx >= a.l && n.dx <= a.r && n.dy >= a.t && n.dy <= a.b) {
+        setState(() {
+          _selArea = i;
+          _areaDrag = 4;
+        });
+        return;
+      }
+    }
+    if (areas.length >= 8) {
+      snack(context, 'أقصى عدد مناطق ٨ — امسح منطقة الأول');
+      setState(() => _areaDrag = -1);
+      return;
+    }
+    setState(() {
+      areas = [...areas, LocalAdjust(n.dx, n.dy, n.dx, n.dy)];
+      _selArea = areas.length - 1;
+      _areaAnchor = n;
+      _areaDrag = 5;
+    });
+  }
+
+  void _areaMove(Offset delta, Size s) {
+    if (_areaDrag < 0 || _selArea < 0 || _selArea >= areas.length) return;
+    final a = areas[_selArea];
+    final dn = Offset(delta.dx / _zm / s.width, delta.dy / _zm / s.height);
+    setState(() {
+      if (_areaDrag == 5) {
+        // رسم جديد: الركن التاني بيتبع الإصبع (بنحسبه من مكان اللمس الحالي في _ptrMove)
+      } else if (_areaDrag == 4) {
+        final w = a.r - a.l, h = a.b - a.t;
+        a.l = (a.l + dn.dx).clamp(0.0, 1 - w).toDouble();
+        a.t = (a.t + dn.dy).clamp(0.0, 1 - h).toDouble();
+        a.r = a.l + w;
+        a.b = a.t + h;
+      } else {
+        if (_areaDrag == 0 || _areaDrag == 3) {
+          a.l = (a.l + dn.dx).clamp(0.0, a.r - 0.03).toDouble();
+        } else {
+          a.r = (a.r + dn.dx).clamp(a.l + 0.03, 1.0).toDouble();
+        }
+        if (_areaDrag < 2) {
+          a.t = (a.t + dn.dy).clamp(0.0, a.b - 0.03).toDouble();
+        } else {
+          a.b = (a.b + dn.dy).clamp(a.t + 0.03, 1.0).toDouble();
+        }
+      }
+    });
+  }
+
   void _ptrDown(PointerDownEvent e, Offset origin, Size s) {
     final p = e.localPosition - origin;
     _ptrs[e.pointer] = p;
@@ -12210,11 +12611,17 @@ class _EditorPageState extends State<EditorPage> {
       _downPos = p;
       _lastPtr = p;
       _downAt = DateTime.now();
-      _down(p, s);
-      _swipeOk = widget.pageCount > 0 && !busy && _zm <= 1.001 && (drag == -1 || (drag == 8 && _quadFull()));
+      if (tab == 3 && !busy) {
+        _areaDown(p, s);
+        _swipeOk = false;
+      } else {
+        _down(p, s);
+        _swipeOk = widget.pageCount > 0 && !busy && _zm <= 1.001 && (drag == -1 || (drag == 8 && _quadFull()));
+      }
     } else if (_ptrs.length == 2) {
       // إصبعين: تكبير/تصغير (وبنوقف سحب الزوايا)
       if (drag != -1) setState(() => drag = -1);
+      if (_areaDrag != -1) setState(() => _areaDrag = -1);
       _pinched = true;
       final v = _ptrs.values.toList();
       _pinchD0 = math.max((v[0] - v[1]).distance, 1);
@@ -12247,7 +12654,21 @@ class _EditorPageState extends State<EditorPage> {
       if (_zm > 1.001) setState(() => _pan = _clampPan(_pan + delta, s));
       return;
     }
-    if (drag >= 0 && drag < 8) {
+    if (tab == 3 && _areaDrag >= 0) {
+      if (_areaDrag == 5 && _selArea >= 0 && _selArea < areas.length) {
+        final n = _toImg(p, s);
+        setState(() {
+          final a = areas[_selArea];
+          a.l = math.min(_areaAnchor.dx, n.dx);
+          a.r = math.max(_areaAnchor.dx, n.dx);
+          a.t = math.min(_areaAnchor.dy, n.dy);
+          a.b = math.max(_areaAnchor.dy, n.dy);
+        });
+      } else {
+        _areaMove(delta, s);
+      }
+      _makeLocal(debounce: true);
+    } else if (drag >= 0 && drag < 8) {
       _move(delta / _zm, s);
     } else if (_zm > 1.001) {
       setState(() => _pan = _clampPan(_pan + delta, s)); // سحب الصورة وهي مكبّرة
@@ -12265,6 +12686,24 @@ class _EditorPageState extends State<EditorPage> {
     }
     final wasDrag = drag;
     if (drag != -1) setState(() => drag = -1);
+    if (tab == 3 && _areaDrag != -1) {
+      // منطقة صغيرة قوي من نقرة عابرة: تتمسح لوحدها بدل ما تفضل نقطة
+      if (_selArea >= 0 && _selArea < areas.length) {
+        final a = areas[_selArea];
+        if (a.r - a.l < 0.03 || a.b - a.t < 0.03) {
+          setState(() {
+            areas = [...areas]..removeAt(_selArea);
+            _selArea = areas.isEmpty ? -1 : areas.length - 1;
+          });
+        }
+      }
+      setState(() => _areaDrag = -1);
+      if (!cancel) {
+        _mark();
+        _makeLocal();
+      }
+      return;
+    }
     if (wasDrag != -1 && !cancel) _mark();
     if (!cancel) _requestDetailPreview();
     if (cancel || _pinched) return;
@@ -12440,7 +12879,8 @@ class _EditorPageState extends State<EditorPage> {
           contrast: contrast,
           brightness: brightness,
           sharp: sharp,
-          levels: levels);
+          levels: levels,
+          areas: [for (final a in areas) a.copy()]);
       final np = await renderEditedPage(widget.path, widget.prefix, ep,
           allowSafeReceiptOutput: prefs.getBool('apply_safe') == true);
       if (mounted) {
@@ -12466,7 +12906,7 @@ class _EditorPageState extends State<EditorPage> {
       builder: (c) => AlertDialog(
         title: const Text('تطبيق على كل الصفحات'),
         content: const Text(
-            'هيتطبق الفلتر والسطوع والتباين والحدة على كل الصفحات. القص والتدوير بتاع كل صفحة هيفضلوا زي ما هما.'),
+            'هيتطبق الفلتر والسطوع والتباين والحدة على كل الصفحات. القص والتدوير ومناطق «فلتر منطقة» بتاعة كل صفحة هيفضلوا زي ما هما.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('طبّق')),
@@ -12550,6 +12990,7 @@ class _EditorPageState extends State<EditorPage> {
                   : () => setState(() {
                         turns = (turns + 3) % 4;
                         quad = _turnCcw(quad);
+                        areas = [for (final a in areas) a.turned(false)];
                         _loadView();
                       }),
             ),
@@ -12562,6 +13003,7 @@ class _EditorPageState extends State<EditorPage> {
                   : () => setState(() {
                         turns = (turns + 1) % 4;
                         quad = _turnCw(quad);
+                        areas = [for (final a in areas) a.turned(true)];
                         _loadView();
                       }),
             ),
@@ -12589,6 +13031,98 @@ class _EditorPageState extends State<EditorPage> {
               child: const Text('0°'),
             ),
           ]),
+        ]);
+      case 3:
+        final sel = (_selArea >= 0 && _selArea < areas.length) ? areas[_selArea] : null;
+        Widget slider(String label, IconData icon, double v, double mn, double mx,
+                void Function(double) set) =>
+            Row(children: [
+              SizedBox(width: 52, child: Text(label, style: const TextStyle(fontSize: 12))),
+              Icon(icon, size: 18),
+              Expanded(
+                child: Slider(
+                  value: v.clamp(mn, mx).toDouble(),
+                  min: mn,
+                  max: mx,
+                  onChanged: (busy || sel == null)
+                      ? null
+                      : (x) {
+                          setState(() => set(x));
+                          _makeLocal(debounce: true);
+                        },
+                  onChangeEnd: (busy || sel == null)
+                      ? null
+                      : (_) {
+                          _mark();
+                          _makeLocal();
+                        },
+                ),
+              ),
+            ]);
+        return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Row(children: [
+            _peekBtn(),
+            Expanded(
+              child: Text(
+                  sel == null
+                      ? 'اسحب على الصورة حوالين الجزء اللي عايز تظبطه'
+                      : 'منطقة ${_selArea + 1} من ${areas.length} — اسحبها أو اسحب زواياها',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            ),
+            IconButton(
+              tooltip: 'منطقة جديدة',
+              icon: const Icon(Icons.add_box_outlined),
+              onPressed: busy
+                  ? null
+                  : () {
+                      if (areas.length >= 8) {
+                        snack(context, 'أقصى عدد مناطق ٨ — امسح منطقة الأول');
+                        return;
+                      }
+                      setState(() {
+                        areas = [...areas, LocalAdjust(0.28, 0.32, 0.72, 0.68)];
+                        _selArea = areas.length - 1;
+                      });
+                      _mark();
+                      _makeLocal();
+                    },
+            ),
+            IconButton(
+              tooltip: 'مسح المنطقة المختارة',
+              icon: const Icon(Icons.delete_outline_rounded),
+              onPressed: (busy || sel == null)
+                  ? null
+                  : () {
+                      setState(() {
+                        areas = [...areas]..removeAt(_selArea);
+                        _selArea = areas.isEmpty ? -1 : math.min(_selArea, areas.length - 1);
+                      });
+                      _mark();
+                      _makeLocal();
+                    },
+            ),
+          ]),
+          if (areas.length > 1)
+            SizedBox(
+              height: 34,
+              child: ListView(scrollDirection: Axis.horizontal, children: [
+                for (var i = 0; i < areas.length; i++)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: ChoiceChip(
+                      label: Text('منطقة ${i + 1}'),
+                      selected: i == _selArea,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: busy ? null : (_) => setState(() => _selArea = i),
+                    ),
+                  ),
+              ]),
+            ),
+          slider('إضاءة', Icons.brightness_6_rounded, sel?.brightness ?? 0, -1, 1,
+              (x) => sel!.brightness = x),
+          slider('تباين', Icons.contrast_rounded, sel?.contrast ?? 0, -0.5, 1,
+              (x) => sel!.contrast = x),
+          slider('حدة', Icons.deblur_rounded, sel?.sharp ?? 0, 0, 1, (x) => sel!.sharp = x),
         ]);
       default:
         return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -12672,12 +13206,13 @@ class _EditorPageState extends State<EditorPage> {
       onTap: onTap,
       radius: 36,
       child: SizedBox(
-        width: 62,
+        width: label.length > 6 ? 74 : 62,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(i, color: onTap == null ? Colors.grey : col, size: 27),
           const SizedBox(height: 3),
           Text(label,
               maxLines: 1,
+              softWrap: false,
               style: TextStyle(fontSize: 11, color: onTap == null ? Colors.grey : col)),
         ]),
       ),
@@ -12793,7 +13328,13 @@ class _EditorPageState extends State<EditorPage> {
                                 child: RepaintBoundary(child: _img(w, h)),
                               ),
                               ..._tagOverlay(size, pan),
-                              Positioned.fill(child: CustomPaint(painter: _QuadPainter(quad, _zm, pan))),
+                              if (tab != 3)
+                                Positioned.fill(child: CustomPaint(painter: _QuadPainter(quad, _zm, pan))),
+                              if (tab == 3 && areas.isNotEmpty)
+                                Positioned.fill(
+                                    child: IgnorePointer(
+                                        child: CustomPaint(
+                                            painter: _AreasPainter(areas, _selArea, _zm, pan)))),
                               if (focus != null) _loupe(focus, size),
                               if (zoomed)
                                 Positioned(
@@ -12831,7 +13372,9 @@ class _EditorPageState extends State<EditorPage> {
               ),
               if (widget.pageCount > 0) _pager(),
               SizedBox(
-                height: (tab == 2 || (tab == 0 && widget.cropScopes.length > 1)) ? 150 : 112,
+                height: tab == 3
+                    ? (areas.length > 1 ? 238 : 204)
+                    : ((tab == 2 || (tab == 0 && widget.cropScopes.length > 1)) ? 150 : 112),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: _panel(),
@@ -12852,9 +13395,12 @@ class _EditorPageState extends State<EditorPage> {
                               tab = 1;
                               turns = (turns + 3) % 4;
                               quad = _turnCcw(quad);
+                              areas = [for (final a in areas) a.turned(false)];
                               _loadView();
                             })),
                     _barBtn(Icons.auto_awesome_rounded, 'فلتر', tab == 2, () => setState(() => tab = 2)),
+                    _barBtn(Icons.crop_square_rounded, 'فلتر منطقة', tab == 3,
+                        () => setState(() => tab = 3)),
                     _barBtn(Icons.crop_rounded, 'قص', tab == 0, () => setState(() => tab = 0)),
                     InkResponse(
                       onTap: (busy || aspect == null) ? null : _apply,
@@ -12929,6 +13475,66 @@ class _ViewPainter extends CustomPainter {
       o.focus != focus ||
       o.zoom != zoom ||
       !listEquals(o.m, m);
+}
+
+/// رسم مناطق «فلتر منطقة»: المختارة بلون التطبيق وبزوايا كبيرة للمس، والباقي أبيض خفيف.
+class _AreasPainter extends CustomPainter {
+  final List<LocalAdjust> areas;
+  final int sel;
+  final double zm;
+  final Offset pan;
+  _AreasPainter(this.areas, this.sel, this.zm, this.pan);
+
+  @override
+  void paint(Canvas canvas, Size s) {
+    for (var i = 0; i < areas.length; i++) {
+      final a = areas[i];
+      final rect = Rect.fromLTRB(a.l * s.width * zm + pan.dx, a.t * s.height * zm + pan.dy,
+          a.r * s.width * zm + pan.dx, a.b * s.height * zm + pan.dy);
+      final on = i == sel;
+      canvas.drawRect(
+          rect,
+          Paint()
+            ..color = (on ? kAccent : Colors.white).withValues(alpha: on ? 0.14 : 0.06));
+      canvas.drawRect(
+          rect,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = on ? 2.5 : 1.5
+            ..color = on ? kAccent : Colors.white70);
+      // رقم المنطقة
+      final tp = TextPainter(
+        text: TextSpan(
+            text: '${i + 1}',
+            style: TextStyle(
+                color: on ? kAccent : Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.bold)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, rect.topLeft + const Offset(5, 3));
+      if (on) {
+        for (final c in [rect.topLeft, rect.topRight, rect.bottomRight, rect.bottomLeft]) {
+          canvas.drawCircle(c, 11, Paint()..color = Colors.white);
+          canvas.drawCircle(
+              c,
+              11,
+              Paint()
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 2.5
+                ..color = kAccent);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_AreasPainter o) =>
+      o.sel != sel ||
+      o.zm != zm ||
+      o.pan != pan ||
+      o.areas.length != areas.length ||
+      o.areas.toString() != areas.toString();
 }
 
 class _QuadPainter extends CustomPainter {
@@ -13316,9 +13922,13 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
   bool _detailedCapture = false; // Explicit per-session opt-in, never a slower default.
   int _flash = 0; // 0 مقفول، 1 تلقائي، 2 فلاش، 3 كشاف
   bool _grid = false; // شبكة الأثلاث للمحاذاة
-  bool _a4Frame = false; // إطار إرشادي A4 لتصوير شيت الإيصالات
+  bool _a4Frame = false; // إطار إرشادي A4 لتصوير شيت الإيصالات (شغال افتراضياً في الإيصالات)
+  String get _a4PrefKey => widget.receiptQuality ? 'camA4FrameR' : 'camA4Frame';
   bool _fastMode = false; // وضع التصوير السريع المتتالي (للإيصالات)
   bool _autoCap = false; // التصوير التلقائي عند ثبات الورقة
+  String? _guideHint; // إرشاد تأطير الشيت الحي (بعد تثبيت كذا فريم عشان ميرعشش)
+  String? _guideRaw;
+  int _guideHits = 0;
   bool _lowLight = false; // تنبيه الإضاءة الضعيفة الحي
   bool _glare = false; // تنبيه اللمعة الحي (بقعة محروقة جوه الورقة)
   int _glareHits = 0;
@@ -13375,7 +13985,7 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
     SharedPreferences.getInstance().then((p) {
       _flash = p.getInt('camFlash') ?? 0;
       _grid = p.getBool('camGrid') ?? false;
-      _a4Frame = p.getBool('camA4Frame') ?? false;
+      _a4Frame = p.getBool(_a4PrefKey) ?? widget.receiptQuality;
       _fastMode = _canFast && (p.getBool('camFastMode') ?? true);
       // التصوير التلقائي شغال افتراضيًا في كاميرا الباتش (لو الموظف قفله قبل كده بيفضل مقفول)
       _autoCap = p.getBool('camAutoCap') ?? widget.single;
@@ -13466,7 +14076,7 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
     HapticFeedback.selectionClick();
     setState(() => _a4Frame = !_a4Frame);
     try {
-      (await SharedPreferences.getInstance()).setBool('camA4Frame', _a4Frame);
+      (await SharedPreferences.getInstance()).setBool(_a4PrefKey, _a4Frame);
     } catch (_) {}
   }
 
@@ -13751,10 +14361,20 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
       if (q != null && prev != null) {
         q = [for (var i = 0; i < 4; i++) Offset.lerp(prev[i], q[i], 0.65)!];
       }
+      // إرشاد التأطير: لازم نفس الإرشاد يثبت ٣ فريمات قبل ما يظهر، ويختفي بعد فريمين تمام.
+      final rawHint = _a4Frame ? sheetGuideHint(q) : null;
+      if (rawHint == _guideRaw) {
+        _guideHits++;
+      } else {
+        _guideRaw = rawHint;
+        _guideHits = 1;
+      }
+      final guideNow = _guideHits >= 3 ? rawHint : (rawHint == null && _guideHits >= 2 ? null : _guideHint);
       setState(() {
         _liveQuad = q;
         _lowLight = isLow;
         _glare = glareNow;
+        _guideHint = guideNow;
       });
       if (shouldAutoShoot) {
         unawaited(_shot());
@@ -13874,7 +14494,8 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
   Future<void> _pickRes() async {
     HapticFeedback.selectionClick();
     if (widget.receiptQuality) {
-      snack(context, 'إيصالات الدفع: تصوير بأقصى دقة وحفظ بجودة عالية. تصغير الملف من نسخة PDF أصغر فقط');
+      snack(context,
+          'إيصالات الدفع: تصوير بأقصى دقة وحفظ بجودة عالية${_lastShot == null ? '' : ' — آخر صورة $_lastShot بكسل'}. تصغير الملف من نسخة PDF أصغر فقط');
       return;
     }
     final cur = gResLevel;
@@ -14000,6 +14621,7 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
       }
       await _stopLive();
       final x = await c.takePicture();
+      unawaited(_noteShotSize(x.path));
       if (widget.autoOrient) gShotTurns[x.path] = shotTurnsFromGravity(_gx, _gy, _gz);
       if (_detailedCapture && !widget.receiptQuality) {
         _rememberCaptureProfile(x.path, ImageQualityProfile.detailedCapture);
@@ -14056,6 +14678,22 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
         if (cc != null) unawaited(_startLive(cc));
       }
     }
+  }
+
+  /// أبعاد آخر لقطة من هيدر الملف بس (في الخلفية، مبيأخرش التصوير) عشان «دقة» تعرض الحقيقي
+  /// ونتأكد إن الشيت اتصوّر بدقة كفاية. الفشل هنا صامت تماماً.
+  Future<void> _noteShotSize(String path) async {
+    try {
+      final buf = <int>[];
+      await for (final chunk in File(path).openRead(0, 262144)) {
+        buf.addAll(chunk);
+      }
+      final sz = await imageSize(Uint8List.fromList(buf));
+      if (sz.w > 0 && sz.h > 0) {
+        AppLog.i('cam shotSize ${sz.w}x${sz.h} receipt=${widget.receiptQuality}');
+        if (mounted) setState(() => _lastShot = '${sz.w}×${sz.h}');
+      }
+    } catch (_) {}
   }
 
   /// لو كاميرا التطبيق مش شغالة على الموبايل ده: كاميرا النظام بدالها.
@@ -14478,7 +15116,7 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
                       _pill(Icons.bolt_rounded, _fastMode ? 'تصوير سريع' : 'تعديل فوري', _fastMode, _toggleFastMode),
                     _pill(Icons.hdr_auto_rounded, 'تلقائي', _autoCap, _toggleAutoCap),
                     _pill(Icons.screen_rotation_alt_rounded, 'ميزان', _showLevel, _toggleLevel),
-                    _pill(Icons.crop_portrait_rounded, 'إطار A4', _a4Frame, _toggleA4Frame),
+                    _pill(Icons.crop_portrait_rounded, 'إطار الشيت', _a4Frame, _toggleA4Frame),
                     if (_maxExp > _minExp)
                       _pill(Icons.wb_sunny_rounded, 'إضاءة', _showExp || _exp.abs() > 0.05,
                           () => setState(() => _showExp = !_showExp)),
@@ -14528,6 +15166,29 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
                               style: const TextStyle(color: Colors.black, fontSize: 11, fontWeight: FontWeight.bold)),
                         ]),
                       ),
+                    ),
+                  ),
+                if (_a4Frame && _camWarning == null && !_glare && !_lowLight)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Colors.white30),
+                      ),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        const Icon(Icons.crop_portrait_rounded, size: 14, color: Colors.white),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                              _guideHint ??
+                                  'خلّي الشيت كله جوه الإطار، والموبايل موازي للمكتب',
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                        ),
+                      ]),
                     ),
                   ),
                 if (_lowLight && _camWarning == null)
@@ -14613,7 +15274,11 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
-                _autoCap && _stableHits > 0 ? 'ثبّت إيدك... جاري الالتقاط' : widget.title,
+                _autoCap && _stableHits > 0
+                    ? 'ثبّت إيدك... جاري الالتقاط'
+                    : (widget.receiptQuality && !widget.single
+                        ? '${widget.title} — الصفحة ${_count + _pendingCount + 1}'
+                        : widget.title),
                 style: TextStyle(
                     color: _autoCap && _stableHits > 0 ? Colors.greenAccent : kAccent,
                     fontSize: 15,
@@ -15105,7 +15770,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       }
       final warn = stillQuad == null
           ? 'حدود الإيصال مش واضحة. الصورة كاملة محفوظة، افتح القص وحدد الأركان بإيدك'
-          : await qualityWarning(path);
+          : await qualityWarning(path, sheet: true);
       return A2RCamState(count: imgs.length, thumb: path, warning: warn);
     } catch (e, st) {
       AppLog.e('receipts.fastSave', e, st);
@@ -15304,6 +15969,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             brightness: keepManual ? (old?.brightness ?? 0) : style.brightness,
             sharp: keepManual ? (old?.sharp ?? 0) : style.sharp,
             levels: keepManual && old?.filter == style.filter ? old?.levels : null,
+            areas: old?.areas ?? const [],
           );
           final np = await renderEditedPage(p, 'r_', ep);
           await Store.replaceInDraft(p, np);
@@ -15467,6 +16133,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
               const SizedBox(width: 12),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('صفحة ${i + 1} من ${imgs.length}',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
                   const Text('اضغط للمعاينة', style: TextStyle(color: Colors.grey)),
                 ]),
               ),
@@ -15505,7 +16173,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('إيصالات الدفع (${imgs.length})')),
+      appBar: AppBar(
+          title: Text(imgs.isEmpty
+              ? 'إيصالات الدفع'
+              : 'إيصالات الدفع (${imgs.length} صفحة)')),
       body: Column(children: [
         Expanded(
           child: !loaded
@@ -17545,7 +18216,8 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
               contrast: e.contrast,
               brightness: e.brightness,
               sharp: e.sharp,
-              levels: e.levels));
+              levels: e.levels,
+              areas: [for (final ar in e.areas) ar.turned(true)]));
       final a = _aspect[pg.path];
       pg.marks = [
         for (final m in pg.marks) m.copy(cx: 1 - m.cy, cy: m.cx, w: a == null ? m.w : (m.w * a).clamp(.03, 1.0).toDouble())
