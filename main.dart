@@ -1996,6 +1996,166 @@ Future<(String, BatchMergeLayout)> buildBatchComposite(List<String> parts, {doub
   throw Exception(last == null ? 'تعذر دمج الباتشات' : errText(last));
 }
 
+
+// =====================================================================
+//  شيت الإيصالات ٣×٥: إضافة إيصال جوه نفس الصورة / مسح إيصال منها
+// =====================================================================
+// الصفحة صورة شيت فيها لحد ١٥ إيصال (٣ أعمدة × ٥ صفوف، زي دليل التصوير).
+// «ضيف إيصال جوه الصورة المحددة» بيحط الإيصال الجديد في أول خانة فاضية،
+// و«امسح إيصال من الصورة» بيبيّض الخانة اللي الموظف يختارها. النسخة اللي
+// قبل التعديل بتروح «ملفاتي» (الأرشيف) ومبتتمسحش.
+const kSheetCols = 3;
+const kSheetRows = 5;
+
+/// مستطيل خانة في الشيت بالبكسل. col من الشمال (0..2)، row من فوق (0..4).
+({int x, int y, int w, int h}) sheetCellRect(int w, int h, int col, int row) {
+  final x0 = (w * col / kSheetCols).round();
+  final x1 = (w * (col + 1) / kSheetCols).round();
+  final y0 = (h * row / kSheetRows).round();
+  final y1 = (h * (row + 1) / kSheetRows).round();
+  return (x: x0, y: y0, w: math.max(1, x1 - x0), h: math.max(1, y1 - y0));
+}
+
+/// نسبة البكسلات الغامقة جوه الخانة (من غير حوافها، عشان خطوط الشيت/الإيصالات
+/// اللي جنبها متتحسبش). خانة فاضية على ورقة بيضا نسبتها قريبة من صفر.
+double sheetCellDarkRatio(Uint8List rgba, int w, int h, int col, int row) {
+  if (w <= 0 || h <= 0 || rgba.length < w * h * 4) return 1;
+  final c = sheetCellRect(w, h, col, row);
+  final ix = math.max(1, (c.w * 0.12).round());
+  final iy = math.max(1, (c.h * 0.12).round());
+  final x0 = c.x + ix, x1 = c.x + c.w - ix;
+  final y0 = c.y + iy, y1 = c.y + c.h - iy;
+  if (x1 <= x0 || y1 <= y0) return 1;
+  final stepX = math.max(1, (x1 - x0) ~/ 160);
+  final stepY = math.max(1, (y1 - y0) ~/ 160);
+  var dark = 0, total = 0;
+  for (var y = y0; y < y1; y += stepY) {
+    var o = (y * w + x0) * 4;
+    for (var x = x0; x < x1; x += stepX, o += stepX * 4) {
+      total++;
+      final m = math.min(rgba[o], math.min(rgba[o + 1], rgba[o + 2]));
+      if (m < 180) dark++;
+    }
+  }
+  return total == 0 ? 1 : dark / total;
+}
+
+/// أول خانة فاضية في الشيت (صف صف من فوق، وجوّه الصف من اليمين لليسار زي
+/// ترتيب القراية العربي). null = الشيت مليان ١٥ إيصال.
+({int col, int row})? sheetFirstEmptyCell(Uint8List rgba, int w, int h) {
+  for (var row = 0; row < kSheetRows; row++) {
+    for (var col = kSheetCols - 1; col >= 0; col--) {
+      if (sheetCellDarkRatio(rgba, w, h, col, row) < 0.003) {
+        return (col: col, row: row);
+      }
+    }
+  }
+  return null;
+}
+
+Future<({Uint8List rgba, int w, int h})> _sheetRgba(String path) async {
+  final img = await decodeImageCapped(await File(path).readAsBytes());
+  try {
+    final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (bd == null) throw Exception('تعذر قراءة الصورة');
+    return (rgba: Uint8List.fromList(_bytesOf(bd)), w: img.width, h: img.height);
+  } finally {
+    img.dispose();
+  }
+}
+
+Future<String> _writeSheetJpeg(Uint8List rgba, int w, int h, {String? outPath}) async {
+  final bmp = await compute(_rgbaToBmp, {'px': rgba, 'w': w, 'h': h});
+  final jpg = await FlutterImageCompress.compressWithList(bmp,
+      minWidth: w, minHeight: h, quality: 95, format: CompressFormat.jpeg);
+  if (!_isJpegHeader(jpg)) throw Exception('تعذر حفظ الصورة بعد التعديل');
+  final out = outPath ??
+      '${(await Store.dir()).path}/r_${DateTime.now().microsecondsSinceEpoch}.jpg';
+  await File(out).writeAsBytes(jpg, flush: true);
+  await Store.setQualityProfile(out, ImageQualityProfile.receipts);
+  await FileImage(File(out)).evict();
+  return out;
+}
+
+void _sheetFillCell(Uint8List rgba, int w, int h, int col, int row) {
+  final c = sheetCellRect(w, h, col, row);
+  for (var y = c.y; y < c.y + c.h && y < h; y++) {
+    var o = (y * w + c.x) * 4;
+    for (var x = 0; x < c.w && c.x + x < w; x++, o += 4) {
+      rgba[o] = 255;
+      rgba[o + 1] = 255;
+      rgba[o + 2] = 255;
+      rgba[o + 3] = 255;
+    }
+  }
+}
+
+/// بيحط صورة إيصال في أول خانة فاضية من صورة الشيت ويرجّع مسار الصورة الجديدة.
+/// null = مفيش خانة فاضية (الشيت مليان). الصورة الأصلية مبتتلمسش.
+Future<String?> addReceiptIntoSheetImage(String pagePath, String receiptPath,
+    {String? outPath}) async {
+  Store.working++;
+  try {
+    final page = await _sheetRgba(pagePath);
+    final cell = sheetFirstEmptyCell(page.rgba, page.w, page.h);
+    if (cell == null) return null;
+    final c = sheetCellRect(page.w, page.h, cell.col, cell.row);
+    final padX = math.max(2, (c.w * 0.03).round());
+    final padY = math.max(2, (c.h * 0.03).round());
+    final boxW = math.max(1, c.w - padX * 2);
+    final boxH = math.max(1, c.h - padY * 2);
+    // الإيصال بيتصغّر على قد الخانة بس (نفس النسبة، من غير قص) على المعالج.
+    final rBytes = await File(receiptPath).readAsBytes();
+    final rSize = await imageSize(rBytes);
+    if (rSize.w <= 0 || rSize.h <= 0) throw Exception('صورة الإيصال مش مقروءة');
+    final scale = math.min(boxW / rSize.w, boxH / rSize.h);
+    final tw = math.max(1, (rSize.w * scale).round());
+    final th = math.max(1, (rSize.h * scale).round());
+    final codec = await ui.instantiateImageCodec(rBytes, targetWidth: tw, targetHeight: th);
+    final fr = await codec.getNextFrame();
+    codec.dispose();
+    final rim = fr.image;
+    try {
+      final bd = await rim.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bd == null) throw Exception('تعذر قراءة صورة الإيصال');
+      final px = _bytesOf(bd);
+      _sheetFillCell(page.rgba, page.w, page.h, cell.col, cell.row);
+      final ox = c.x + (c.w - rim.width) ~/ 2;
+      final oy = c.y + (c.h - rim.height) ~/ 2;
+      for (var y = 0; y < rim.height; y++) {
+        final dy = oy + y;
+        if (dy < 0 || dy >= page.h) continue;
+        final cw = math.min(rim.width, page.w - ox);
+        if (cw <= 0) continue;
+        page.rgba.setRange((dy * page.w + ox) * 4, (dy * page.w + ox + cw) * 4, px,
+            y * rim.width * 4);
+      }
+    } finally {
+      rim.dispose();
+    }
+    final out = await _writeSheetJpeg(page.rgba, page.w, page.h, outPath: outPath);
+    AppLog.i('sheet add cell ${cell.col},${cell.row} ${page.w}x${page.h}');
+    return out;
+  } finally {
+    Store.working--;
+  }
+}
+
+/// بيمسح إيصال من خانة في الشيت (بيبيّض الخانة) ويرجّع مسار الصورة الجديدة.
+/// الصورة الأصلية مبتتلمسش.
+Future<String> clearSheetCell(String pagePath, int col, int row, {String? outPath}) async {
+  Store.working++;
+  try {
+    final page = await _sheetRgba(pagePath);
+    _sheetFillCell(page.rgba, page.w, page.h, col, row);
+    final out = await _writeSheetJpeg(page.rgba, page.w, page.h, outPath: outPath);
+    AppLog.i('sheet clear cell $col,$row ${page.w}x${page.h}');
+    return out;
+  } finally {
+    Store.working--;
+  }
+}
+
 Future<Uint8List> composeIdCard(String frontPath, String backPath) async {
   final f = await decodeImageCapped(await File(frontPath).readAsBytes());
   final b = await decodeImageCapped(await File(backPath).readAsBytes());
@@ -3357,6 +3517,31 @@ class Store {
     if ((p.getStringList('pdfImgs') ?? []).contains(old)) await clearPdf();
     await del(old);
   }
+
+  /// زي replaceInDraft بس الصورة القديمة بتروح «ملفاتي» (الأرشيف) بدل المسح:
+  /// إضافة/مسح إيصال جوه صورة شيت، والنسخة اللي قبل التعديل تفضل موجودة.
+  static Future<void> replaceInDraftArchiving(String old, String neu) =>
+      _draftLocked(() async {
+        final l = await draft();
+        final i = l.indexOf(old);
+        if (i < 0) {
+          l.add(neu);
+        } else {
+          l[i] = neu;
+        }
+        final p = await _p;
+        await p.setStringList('draft', l);
+        if (await noTag(old)) await setNoTag(neu, true);
+        if (await enhanced(old)) await setEnhanced(neu, true);
+        final profile = await qualityProfile(old);
+        if (profile != null) await setQualityProfile(neu, profile);
+        final sent = p.getStringList('rcSentImgs');
+        if (sent != null && sent.contains(old)) {
+          await p.setStringList('rcSentImgs', [for (final x in sent) x == old ? neu : x]);
+        }
+        if ((p.getStringList('pdfImgs') ?? []).contains(old)) await clearPdf();
+        await archivePath(old); // القديمة في «ملفاتي»، المسح يدوي بس
+      });
 
   // --- ملف الـ PDF (يفضل 24 ساعة) ---
   static Future<({File file, DateTime time})?> pdf() async {
@@ -6306,6 +6491,7 @@ Widget appLogo({double height = 36}) => Image.asset(
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  OpenedFiles.init(); // فتح صورة/PDF من بره («فتح باستخدام»/مشاركة)
   await AppLog.init();
   FlutterError.onError = (d) {
     FlutterError.presentError(d);
@@ -6471,7 +6657,9 @@ class _LoginScreenState extends State<LoginScreen> {
     final b = _needsBuilding ? _building : (u.buildings.length == 1 ? u.buildings.first : null);
     final s = Session(n, u, b);
     final nav = Navigator.of(context);
-    nav.push(MaterialPageRoute(builder: (_) => MainScreen(session: s)));
+    nav.push(MaterialPageRoute(
+        settings: const RouteSettings(name: 'main'),
+        builder: (_) => MainScreen(session: s)));
     nav.push(MaterialPageRoute(
         builder: (_) => target == 'batch' || target == 'system'
             ? BatchScreen(session: s) // system: صورة السيستم بترجع للباتش المفتوح (مش باتش جديد)
@@ -6512,7 +6700,10 @@ class _LoginScreenState extends State<LoginScreen> {
     building = _building;
     _save();
     Navigator.push(
-            context, MaterialPageRoute(builder: (_) => MainScreen(session: Session(name!, u, b))))
+            context,
+            MaterialPageRoute(
+                settings: const RouteSettings(name: 'main'),
+                builder: (_) => MainScreen(session: Session(name!, u, b))))
         .then((_) => _starting = false);
   }
 
@@ -8224,6 +8415,145 @@ class AppUpdate {
 //  الشاشة الرئيسية
 // =====================================================================
 
+
+// =====================================================================
+//  فتح ملف من بره البرنامج («فتح باستخدام» / مشاركة) — التمييز لكل مكان:
+//  صورة → الباتش (وينفع تضيف صورة باتش تانية من جوه)،
+//  PDF → ملف إيصالات الدفع (صفحاته بتبقى صفحات الملف).
+// =====================================================================
+class OpenedFiles {
+  static const _ch = MethodChannel('a2r/open_files');
+
+  /// بيزيد لما ملف يوصل والبرنامج شغال، عشان الشاشة الرئيسية تفتحه.
+  static final ValueNotifier<int> signal = ValueNotifier<int>(0);
+
+  static void init() {
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'opened') signal.value++;
+      return null;
+    });
+  }
+
+  static bool isPdf(String path) => path.toLowerCase().endsWith('.pdf');
+
+  /// الملفات اللي وصلت من بره ولسه متفتحتش (نسخ جوه البرنامج، الأصل بره زي ما هو).
+  static Future<List<String>> takePending() async {
+    try {
+      final r = await _ch.invokeListMethod<String>('takePending');
+      return (r ?? const <String>[]).where((e) => File(e).existsSync()).toList();
+    } catch (e, st) {
+      // نسخة قديمة من غير القناة دي: مفيش ملفات جاية، والبرنامج يكمل عادي.
+      AppLog.e('opened.takePending', e, st);
+      return const [];
+    }
+  }
+
+  /// اختيار ملف PDF من جوه البرنامج (لإضافته على ملف الإيصالات الموجود).
+  /// بيرجّع مسار نسخة جوه البرنامج، أو null لو الموظف لغى.
+  static Future<String?> pickPdf() async {
+    final r = await _ch.invokeMethod<String>('pickPdf');
+    return (r == null || r.isEmpty) ? null : r;
+  }
+
+  /// صفحات الـ PDF صور JPEG (الترجمة بتحصل في النيتف بـ PdfRenderer).
+  static Future<List<String>> _renderPdf(String pdfPath) async {
+    final dir = Directory(
+        '${(await Store.dir()).path}/pdf_pages_${DateTime.now().microsecondsSinceEpoch}');
+    await dir.create(recursive: true);
+    final r = await _ch.invokeListMethod<String>(
+        'renderPdf', {'path': pdfPath, 'outDir': dir.path});
+    final pages = (r ?? const <String>[]).where((e) => File(e).existsSync()).toList();
+    if (pages.isEmpty) throw Exception('الملف ده مفيهوش صفحات مقروءة');
+    return pages;
+  }
+
+  /// نسخة الملف اللي وصلت من بره بتروح «ملفاتي» لو مفتحناهاش، ومبتتمسحش.
+  static Future<void> archiveCopy(String path) async {
+    try {
+      final f = File(path);
+      if (!await f.exists()) return;
+      final base = path.split('/').last;
+      final dst =
+          '${(await Store.dir()).path}/opened_${DateTime.now().microsecondsSinceEpoch}_$base';
+      await f.copy(dst);
+      await Store.archivePath(dst);
+      await f.delete();
+    } catch (e, st) {
+      AppLog.e('opened.archiveCopy', e, st);
+    }
+  }
+
+  /// PDF (أو أكتر) → صور صفحات محفوظة جاهزة تبقى صفحات ملف إيصالات.
+  /// على النجاح نسخ الـ PDF المؤقتة بتتمسح (الأصل بره البرنامج زي ما هو)،
+  /// وعلى الفشل بتروح «ملفاتي» ومفيش حاجة بتضيع.
+  static Future<List<String>> pdfPagesToReceiptImages(List<String> pdfPaths) async {
+    Store.working++;
+    final out = <String>[];
+    try {
+      for (final pdf in pdfPaths) {
+        final pages = await _renderPdf(pdf);
+        for (final pg in pages) {
+          final saved = await persistImage(
+              pg, 'r_${DateTime.now().microsecondsSinceEpoch}.jpg',
+              filter: ScanFilter.original,
+              applyNow: false,
+              keepOriginal: true,
+              profile: ImageQualityProfile.receipts);
+          await Store.setEnhanced(saved, true); // صفحة جاهزة: مفيش فلتر تلقائي عليها
+          out.add(saved);
+          await Store.del(pg); // صورة الصفحة المؤقتة اتحفظت خلاص في المسودة
+        }
+      }
+      for (final pdf in pdfPaths) {
+        await Store.del(pdf); // نسخة مؤقتة، الأصل بره البرنامج متلمسش
+      }
+      return out;
+    } catch (e, st) {
+      AppLog.e('opened.pdfPages', e, st);
+      for (final pdf in pdfPaths) {
+        await archiveCopy(pdf);
+      }
+      for (final x in out) {
+        await Store.archivePath(x); // الصفحات اللي اتجهزت متضيعش
+      }
+      rethrow;
+    } finally {
+      Store.working--;
+    }
+  }
+
+  /// صورة (أو أكتر) من بره → صور باتش محفوظة بنفس طريقة صورة الباتش من المعرض.
+  static Future<List<String>> imagesToBatchImages(List<String> paths) async {
+    Store.working++;
+    final out = <String>[];
+    try {
+      for (final x in paths) {
+        final saved = await persistImage(
+            x, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
+            filter: ScanFilter.adaptive,
+            applyNow: false,
+            profile: ImageQualityProfile.batch);
+        out.add(saved);
+      }
+      for (final x in paths) {
+        await Store.del(x); // نسخة مؤقتة، الأصل بره البرنامج متلمسش
+      }
+      return out;
+    } catch (e, st) {
+      AppLog.e('opened.batchImages', e, st);
+      for (final x in paths) {
+        await archiveCopy(x);
+      }
+      for (final x in out) {
+        await Store.archivePath(x);
+      }
+      rethrow;
+    } finally {
+      Store.working--;
+    }
+  }
+}
+
 class MainScreen extends StatefulWidget {
   final Session session;
   const MainScreen({super.key, required this.session});
@@ -8250,14 +8580,18 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    OpenedFiles.signal.addListener(_onOpenedSignal);
     _init();
   }
 
   @override
   void dispose() {
+    OpenedFiles.signal.removeListener(_onOpenedSignal);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
+
+  void _onOpenedSignal() => unawaited(_checkOpenedFiles());
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -8267,6 +8601,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   Future<void> _onResume() async {
     // مفيش مسح بالوقت: كل حاجة بتفضل في "ملفاتي" لحد ما تتمسح بالإيد
     await _reload();
+    unawaited(_checkOpenedFiles()); // ملف اتفتح بـ A2R والبرنامج كان شغال
     unawaited(_checkUpdate());
   }
 
@@ -8301,7 +8636,111 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         snack(context, 'قايمة «ملفاتي» كانت بايظة، فمفيش حاجة اتمسحت: الصور القديمة ($rescued) اتحطت في «ملفاتي» كملفات لوحدها');
       }
     }
+    unawaited(_checkOpenedFiles()); // البرنامج اتفتح على صورة/PDF من بره
     unawaited(_checkUpdate());
+  }
+
+  bool _openingFiles = false;
+
+  /// ملف وصل من بره («فتح باستخدام»/مشاركة): صورة تروح الباتش، وPDF يروح
+  /// ملف إيصالات. اللي كان مفتوح في نفس المكان بيتحفظ في «ملفاتي» الأول.
+  Future<void> _checkOpenedFiles() async {
+    if (_openingFiles || !mounted) return;
+    final paths = await OpenedFiles.takePending();
+    if (paths.isEmpty || !mounted) return;
+    _openingFiles = true;
+    try {
+      final images = paths.where((e) => !OpenedFiles.isPdf(e)).toList();
+      final pdfs = paths.where(OpenedFiles.isPdf).toList();
+      if (images.isNotEmpty) await _importBatchImages(images);
+      if (pdfs.isNotEmpty && mounted) await _importReceiptPdfs(pdfs);
+    } finally {
+      _openingFiles = false;
+    }
+    if (mounted) unawaited(_checkOpenedFiles()); // ملف تاني وصل واحنا بنفتح الأول
+  }
+
+  Future<T> _withOpenedProgress<T>(String text, Future<T> Function() fn) async {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          content: Row(children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 16),
+            Expanded(child: Text(text)),
+          ]),
+        ),
+      ),
+    );
+    try {
+      return await fn();
+    } finally {
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
+  }
+
+  void _backToMain() =>
+      Navigator.of(context).popUntil((r) => r.settings.name == 'main' || r.isFirst);
+
+  /// صورة من بره = باتش: صورة واحدة تبقى صورة الباتش، وأكتر من صورة يبقوا
+  /// باتشات جنب بعض (زي «ضيف باتش») وينفع تضيف صورة باتش تانية من جوه.
+  Future<void> _importBatchImages(List<String> paths) async {
+    List<String> imgs;
+    try {
+      imgs = await _withOpenedProgress(
+          'بنفتح الصورة في الباتش…', () => OpenedFiles.imagesToBatchImages(paths));
+    } catch (e) {
+      if (mounted) snack(context, 'تعذر فتح الصورة في الباتش: ${errText(e)} (الملف في «ملفاتي»)');
+      return;
+    }
+    if (!mounted || imgs.isEmpty) return;
+    _backToMain();
+    await Store.stashCurrent(true); // الباتش اللي كان مفتوح يروح «ملفاتي»
+    if (imgs.length == 1) {
+      await Store.setBatchImg(imgs.single, fresh: true);
+    } else {
+      final t = await receiptTag(1000, widget.session, batch: true);
+      final (comp, _) =
+          await buildBatchComposite(imgs, tagRatio: t.w <= 0 ? 0.3 : t.h / t.w);
+      await Store.setBatchParts(imgs);
+      await Store.setBatchComposite(comp);
+      final pr = await SharedPreferences.getInstance();
+      for (final k in ['bi_count', 'bi_pi', 'bi_col', 'bi_total', ...kBatchTypedKeys]) {
+        await pr.remove(k); // باتش جديد: الأرقام بتتقرا من جديد
+      }
+    }
+    if (!mounted) return;
+    snack(context, imgs.length == 1
+        ? 'الصورة اتفتحت في الباتش'
+        : '${imgs.length} صور اتفتحوا في الباتش');
+    await _open(BatchScreen(session: widget.session));
+  }
+
+  /// PDF من بره = ملف إيصالات: كل صفحة فيه تبقى صفحة في ملف الإيصالات،
+  /// وينفع تضيف/تمسح إيصال من جوه بعد ما يفتح.
+  Future<void> _importReceiptPdfs(List<String> paths) async {
+    List<String> pages;
+    try {
+      pages = await _withOpenedProgress(
+          'بنفتح ملف PDF في الإيصالات…', () => OpenedFiles.pdfPagesToReceiptImages(paths));
+    } catch (e) {
+      if (mounted) {
+        snack(context, 'تعذر فتح ملف PDF: ${errText(e)} (الملف في «ملفاتي»)');
+      }
+      return;
+    }
+    if (!mounted || pages.isEmpty) return;
+    _backToMain();
+    await Store.stashCurrent(false); // الإيصالات اللي كانت مفتوحة تروح «ملفاتي»
+    for (final pg in pages) {
+      await Store.addToDraft(pg);
+    }
+    if (!mounted) return;
+    snack(context, 'ملف الإيصالات اتفتح (${pages.length} صفحة)');
+    await _open(ReceiptsScreen(session: widget.session));
   }
 
   Future<void> _reload() async {
@@ -8385,6 +8824,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 context,
                 MaterialPageRoute(builder: (_) => ZoomPage(child: Image.file(File(path))))),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          _editMark(busy ? null : () => _editSavedFile(path)),
           IconButton(
               tooltip: 'مشاركة',
               icon: const Icon(Icons.share_rounded),
@@ -8444,6 +8884,66 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   /// فتح الإيصالات الحالية زي ما هي (من "ملفاتي").
   Future<void> _editReceipts() async {
     await _open(ReceiptsScreen(session: widget.session));
+  }
+
+  /// علامة التعديل اللي جنب كل ملف في «ملفاتي» (نفس شكل الشاشة، زرار بس).
+  Widget _editMark(VoidCallback? onPressed) => IconButton(
+      tooltip: 'تعديل', icon: const Icon(Icons.edit_rounded), onPressed: onPressed);
+
+  /// نسخة مؤقتة من ملف في «ملفاتي» عشان يتفتح للتعديل والأصل يفضل مكانه.
+  Future<String> _copyForEdit(String path) async {
+    final base = path.split('/').last;
+    final dst =
+        '${(await Store.dir()).path}/opened_${DateTime.now().microsecondsSinceEpoch}_$base';
+    await File(path).copy(dst);
+    return dst;
+  }
+
+  /// تعديل ملف محفوظ في «ملفاتي»: PDF يروح ملف الإيصالات، وصورة تروح الباتش.
+  Future<void> _editSavedFile(String path) async {
+    if (busy || _openingFiles) return;
+    final copy = await _copyForEdit(path);
+    if (!mounted) return;
+    if (OpenedFiles.isPdf(path)) {
+      await _importReceiptPdfs([copy]);
+    } else {
+      await _importBatchImages([copy]);
+    }
+  }
+
+  /// تعديل ملف PDF الحالي: لو صوره هي اللي مفتوحة نفتح الإيصالات زي ما هي،
+  /// ولو لأ صفحاته بتتفتح ملف إيصالات للتعديل (واللي كان مفتوح يروح «ملفاتي»).
+  Future<void> _editCurrentPdf() async {
+    final f = pdf;
+    if (f == null || busy || _openingFiles) return;
+    final used = await Store.pdfImgs();
+    final same = draft.isNotEmpty &&
+        used.length == draft.length &&
+        [for (var i = 0; i < draft.length; i++) used[i] == draft[i]]
+            .every((e) => e);
+    if (same) {
+      await _editReceipts();
+      return;
+    }
+    final copy = await _copyForEdit(f.file.path);
+    if (!mounted) return;
+    await _importReceiptPdfs([copy]);
+  }
+
+  /// «افتح ملف للتعديل» من قايمة ⋮ فوق: اختيار PDF من التليفون وفتحه
+  /// ملف إيصالات للتعديل (اللي كان مفتوح يتحفظ في «ملفاتي» الأول).
+  Future<void> _pickPdfForEdit() async {
+    if (busy || _openingFiles) return;
+    String? picked;
+    try {
+      picked = await OpenedFiles.pickPdf();
+    } catch (e, st) {
+      AppLog.e('main.pickPdfForEdit', e, st);
+      if (mounted) snack(context, 'تعذر فتح اختيار ملف PDF');
+      return;
+    }
+    if (picked == null || !mounted) return;
+    await _importReceiptPdfs([picked]);
   }
 
   /// فتح باتش/إيصالات قديمة من "ملفاتي" للتعديل أو إعادة الإرسال.
@@ -8511,10 +9011,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         title: Text(title),
         subtitle: Text('$when - اضغط للتعديل'),
         onTap: busy ? null : () => _openSaved(batch, i),
-        trailing: IconButton(
-            tooltip: 'مسح',
-            icon: const Icon(Icons.delete_rounded, color: Colors.red),
-            onPressed: busy ? null : () => _trashSaved(batch, i)),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          _editMark(busy ? null : () => _openSaved(batch, i)),
+          IconButton(
+              tooltip: 'مسح',
+              icon: const Icon(Icons.delete_rounded, color: Colors.red),
+              onPressed: busy ? null : () => _trashSaved(batch, i)),
+        ]),
       ),
     );
   }
@@ -8724,10 +9227,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             tooltip: 'المزيد',
             icon: const Icon(Icons.more_horiz_rounded),
             onSelected: (value) {
+              if (value == 'editfile') _pickPdfForEdit();
               if (value == 'history') _open(const SendLogScreen());
               if (value == 'account') Navigator.pop(context);
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'editfile', child: Text('افتح ملف للتعديل')),
               PopupMenuItem(value: 'history', child: Text('سجل الإرسال')),
               PopupMenuItem(value: 'account', child: Text('تغيير الحساب')),
             ],
@@ -8828,6 +9333,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     : 'اتبعت ✓ ${_when(batchSentAt!)} - اضغط للتعديل'),
                 onTap: () => _open(BatchScreen(session: s)),
                 trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  _editMark(busy ? null : () => _open(BatchScreen(session: s))),
                   IconButton(
                       tooltip: 'إرسال',
                       icon: const Icon(Icons.send_rounded),
@@ -8853,10 +9359,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     ? 'اضغط للمعاينة أو لتكمل التصوير'
                     : 'اتبعت ✓ ${_when(receiptsSentAt!)} - اضغط للتعديل'),
                 onTap: _editReceipts,
-                trailing: IconButton(
-                    tooltip: 'مسح',
-                    icon: const Icon(Icons.delete_rounded, color: Colors.red),
-                    onPressed: _trashDraft),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  _editMark(busy ? null : _editReceipts),
+                  IconButton(
+                      tooltip: 'مسح',
+                      icon: const Icon(Icons.delete_rounded, color: Colors.red),
+                      onPressed: _trashDraft),
+                ]),
               ),
             ),
           if (pf != null)
@@ -8871,6 +9380,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     : 'اضغط لفتحه'),
                 onTap: _openPdf,
                 trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  _editMark(busy ? null : _editCurrentPdf),
                   IconButton(
                       tooltip: 'إرسال', icon: const Icon(Icons.send_rounded), onPressed: _sendPdf),
                   IconButton(
@@ -15697,6 +16207,86 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
   }
 }
 
+
+/// اختيار خانة من شيت ٣×٥ لمسح الإيصال اللي فيها من الصورة.
+class SheetCellPickerPage extends StatelessWidget {
+  final String path;
+  const SheetCellPickerPage({super.key, required this.path});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('امسح إيصال من الصورة')),
+      body: Column(children: [
+        const Padding(
+          padding: EdgeInsets.all(14),
+          child: Text('اضغط على الإيصال اللي عايز تمسحه من الصورة (الخانة بتاعته في الشيت ٣×٥).',
+              style: TextStyle(fontSize: 15)),
+        ),
+        Expanded(
+          child: FutureBuilder<({int w, int h})>(
+            future: File(path).readAsBytes().then(imageSize),
+            builder: (ctx, snap) {
+              if (!snap.hasData) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final sz = snap.data!;
+              final aspect = sz.h <= 0 ? 0.7 : sz.w / sz.h;
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: AspectRatio(
+                    aspectRatio: aspect,
+                    child: LayoutBuilder(builder: (ctx, bc) {
+                      return GestureDetector(
+                        onTapDown: (d) {
+                          final col = (d.localPosition.dx / bc.maxWidth * kSheetCols)
+                              .floor()
+                              .clamp(0, kSheetCols - 1);
+                          final row = (d.localPosition.dy / bc.maxHeight * kSheetRows)
+                              .floor()
+                              .clamp(0, kSheetRows - 1);
+                          Navigator.pop(context, (col: col, row: row));
+                        },
+                        child: Stack(fit: StackFit.expand, children: [
+                          Image.file(File(path), fit: BoxFit.fill),
+                          const CustomPaint(painter: _SheetGridPainter()),
+                        ]),
+                      );
+                    }),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+class _SheetGridPainter extends CustomPainter {
+  const _SheetGridPainter();
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.red.withValues(alpha: 0.75)
+      ..strokeWidth = 2;
+    for (var i = 1; i < kSheetCols; i++) {
+      final x = size.width * i / kSheetCols;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (var i = 1; i < kSheetRows; i++) {
+      final y = size.height * i / kSheetRows;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+    canvas.drawRect(Offset.zero & size, paint..style = PaintingStyle.stroke);
+  }
+
+  @override
+  bool shouldRepaint(_SheetGridPainter old) => false;
+}
+
 class ReceiptsScreen extends StatefulWidget {
   final Session session;
   const ReceiptsScreen({super.key, required this.session});
@@ -15718,6 +16308,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   final _searchCtrl = TextEditingController();
   String _ocrProgress = '';
   bool _ocrRunning = false;
+  String? _selected; // الصورة المحددة: الإيصال الجديد بيتحط جواها (خانة فاضية ٣×٥)
 
   Future<void> _toggleTag(String path) async {
     final hide = !noTags.contains(path);
@@ -15970,6 +16561,12 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             title: const Text('معرض'),
             onTap: () => Navigator.pop(ctx, 'gallery'),
           ),
+          ListTile(
+            leading: const Icon(Icons.picture_as_pdf_rounded),
+            title: const Text('ملف PDF'),
+            subtitle: const Text('صفحاته تبقى صفحات ملف الإيصالات'),
+            onTap: () => Navigator.pop(ctx, 'pdf'),
+          ),
           const SizedBox(height: 8),
         ]),
       ),
@@ -15989,6 +16586,9 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       case 'gallery':
         await _addGallery();
         break;
+      case 'pdf':
+        await _openPdfIntoFile();
+        break;
     }
   }
 
@@ -16000,6 +16600,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   /// أو من اختيارك في أول مرة. ماسح جوجل بيصغّر الصورة الناتجة، فلو الأرقام الصغيرة بتضيع
   /// اختار كاميرا A2R.
   Future<void> _add() async {
+    if (_selected != null) {
+      await _addIntoSelected(gallery: false);
+      return;
+    }
     final engine = await Store.scanEngineReceipts();
     final perf = await Store.perfMode();
     if (!mounted) return;
@@ -16146,6 +16750,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   /// من المعرض: منتقي الصور بتاع النظام مباشرة وتقدر تحدد أكتر من صورة.
   /// كل صورة بتتحفظ الأول، وبعدين شاشة التعديل بتفتح لكل واحدة (ارجع لتتخطاها وتفضل محفوظة).
   Future<void> _addGallery() async {
+    if (_selected != null) {
+      await _addIntoSelected(gallery: true);
+      return;
+    }
     await markPickTarget('receipts');
     List<XFile> xs;
     try {
@@ -16166,6 +16774,221 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       final savedPath = imgs[i];
       await _edit(i, tab: 2);
       await _ensureReceiptFiltered(i, savedPath);
+    }
+  }
+
+
+  void _toggleSelect(String path) {
+    setState(() => _selected = _selected == path ? null : path);
+    if (_selected != null) {
+      snack(context, 'الصورة دي محددة: الإيصال الجديد هيتحط جواها في خانة فاضية');
+    }
+  }
+
+  /// إيصال واحد جديد (كاميرا/ماسح/معرض) جاهز يتحط جوه الصورة المحددة.
+  /// بيرجّع مساره بعد القص والفلتر، أو null لو اتلغى.
+  Future<String?> _captureOneReceipt({required bool gallery}) async {
+    String? raw;
+    var enhanced = false;
+    if (gallery) {
+      await markPickTarget('receipts');
+      try {
+        final x = await ImagePicker().pickImage(source: ImageSource.gallery);
+        raw = x?.path;
+      } catch (e, st) {
+        AppLog.e('receipts.oneGallery', e, st);
+        if (mounted) snack(context, 'تعذر فتح المعرض');
+        return null;
+      } finally {
+        await clearPickTarget();
+      }
+      _lastScanManual = true;
+    } else {
+      final engine = await Store.scanEngineReceipts();
+      final perf = await Store.perfMode();
+      if (!mounted) return null;
+      if (engine >= 1 && !_scannerFailed && perf != PerfMode.lite) {
+        final paths = await scanImages(context, 1,
+            mode: receiptScannerMode(filter, engine == 2),
+            camFallback: true,
+            profile: ImageQualityProfile.receipts);
+        if (paths.isNotEmpty) {
+          raw = paths.first;
+          enhanced = _lastScanEnhanced && !_lastScanManual;
+        } else if (!_scannerFailed) {
+          return null;
+        }
+      }
+      if (raw == null) {
+        if (!mounted || !await ensureCamera(context) || !mounted) return null;
+        String? shot;
+        await Navigator.push<void>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => A2RCameraScreen(
+              title: 'إيصال جديد',
+              receiptQuality: true,
+              single: true,
+              onShot: (p) async {
+                shot = p;
+                return const A2RCamState(close: true);
+              },
+            ),
+          ),
+        );
+        raw = shot;
+        _lastScanManual = true;
+      }
+    }
+    if (raw == null || !mounted) return null;
+    final saved = await persistImage(
+        raw, 'r_${DateTime.now().microsecondsSinceEpoch}.jpg',
+        filter: enhanced ? ScanFilter.original : filter,
+        applyNow: false,
+        keepOriginal: enhanced,
+        profile: ImageQualityProfile.receipts);
+    if (enhanced) await Store.setEnhanced(saved, true);
+    if (!mounted) {
+      await Store.archivePath(saved);
+      return null;
+    }
+    // نفس شاشة القص والفلتر بتاعة أي إيصال جديد، وبعدها يتركب جوه الشيت.
+    final out = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => EditorPage(path: saved, prefix: 'r_', initialTab: 2)),
+    );
+    if (out == kDelete || out == kRetake) {
+      await Store.archivePath(saved); // الموظف لغى: الصورة في «ملفاتي» مش بتتمسح
+      return null;
+    }
+    var path = out ?? saved;
+    if (out == null && !enhanced && filter != ScanFilter.original) {
+      try {
+        path = await renderEditedPage(
+            saved, 'r_', await Store.editOf(saved) ?? EditParams(filter: filter));
+      } catch (e, st) {
+        AppLog.e('receipts.oneFilter', e, st);
+        path = saved;
+      }
+    }
+    return path;
+  }
+
+  /// إضافة إيصال جوه الصورة المحددة (أول خانة فاضية في الشيت ٣×٥).
+  /// لو الشيت مليان نسأل: يبقى صفحة جديدة ولا نلغي؟ والنسخة اللي قبل
+  /// الإضافة بتفضل في «ملفاتي».
+  Future<void> _addIntoSelected({required bool gallery}) async {
+    final target = _selected;
+    if (target == null || !imgs.contains(target)) return;
+    final receipt = await _captureOneReceipt(gallery: gallery);
+    if (receipt == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final neu = await addReceiptIntoSheetImage(target, receipt);
+      if (!mounted) return;
+      if (neu == null) {
+        setState(() => busy = false);
+        final asPage = await askYesNo(context, 'الصورة مليانة',
+            'الشيت ده فيه ١٥ إيصال ومفيهوش خانة فاضية. أضيف الإيصال صفحة جديدة؟',
+            yes: 'صفحة جديدة', no: 'إلغاء');
+        if (!mounted) return;
+        if (asPage) {
+          await Store.addToDraft(receipt);
+          setState(() {
+            imgs.add(receipt);
+            built = null;
+            _selected = null;
+          });
+          snack(context, 'الإيصال اتضاف صفحة جديدة');
+        } else {
+          await Store.archivePath(receipt);
+          snack(context, 'الإيصال اتحفظ في «ملفاتي»');
+        }
+        return;
+      }
+      await Store.replaceInDraftArchiving(target, neu);
+      await Store.archivePath(receipt); // الإيصال لوحده يفضل في «ملفاتي» برضه
+      if (!mounted) return;
+      setState(() {
+        final i = imgs.indexOf(target);
+        if (i >= 0) imgs[i] = neu;
+        _selected = neu; // التحديد يفضل على نفس الصورة لو هيضيف تاني
+        built = null;
+      });
+      HapticFeedback.lightImpact();
+      snack(context, 'الإيصال اتضاف جوه الصورة، والنسخة اللي قبلها في «ملفاتي»');
+    } catch (e, st) {
+      AppLog.e('receipts.addInto', e, st);
+      await Store.archivePath(receipt);
+      if (mounted) snack(context, 'تعذر إضافة الإيصال جوه الصورة: ${errText(e)}');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  /// مسح إيصال واحد من جوه صورة شيت: بيختار الخانة من شبكة ٣×٥ وبيبيّضها،
+  /// والنسخة اللي قبل المسح بتفضل في «ملفاتي».
+  Future<void> _deleteReceiptFromImage(int i) async {
+    if (i < 0 || i >= imgs.length) return;
+    final target = imgs[i];
+    final cell = await Navigator.push<({int col, int row})>(
+      context,
+      MaterialPageRoute(builder: (_) => SheetCellPickerPage(path: target)),
+    );
+    if (cell == null || !mounted || !imgs.contains(target)) return;
+    final go = await askYesNo(context, 'مسح إيصال من الصورة؟',
+        'الإيصال اللي في الخانة دي هيتمسح من الصورة. النسخة اللي قبل المسح هتفضل في «ملفاتي».',
+        yes: 'امسح', no: 'إلغاء');
+    if (!go || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final neu = await clearSheetCell(target, cell.col, cell.row);
+      await Store.replaceInDraftArchiving(target, neu);
+      if (!mounted) return;
+      setState(() {
+        final j = imgs.indexOf(target);
+        if (j >= 0) imgs[j] = neu;
+        if (_selected == target) _selected = neu;
+        built = null;
+      });
+      snack(context, 'الإيصال اتمسح من الصورة، والنسخة اللي قبلها في «ملفاتي»');
+    } catch (e, st) {
+      AppLog.e('receipts.deleteCell', e, st);
+      if (mounted) snack(context, 'تعذر مسح الإيصال: ${errText(e)}');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  /// فتح ملف PDF من جوه البرنامج وإضافة صفحاته على ملف الإيصالات الموجود
+  /// (مش بيبدّله: الصفحات بتتزود في الآخر).
+  Future<void> _openPdfIntoFile() async {
+    String? pdf;
+    try {
+      pdf = await OpenedFiles.pickPdf();
+    } catch (e, st) {
+      AppLog.e('receipts.pickPdf', e, st);
+      if (mounted) snack(context, 'تعذر فتح اختيار ملف PDF');
+      return;
+    }
+    if (pdf == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final pages = await OpenedFiles.pdfPagesToReceiptImages([pdf]);
+      for (final pg in pages) {
+        await Store.addToDraft(pg);
+      }
+      if (!mounted) return;
+      setState(() {
+        imgs.addAll(pages);
+        built = null;
+      });
+      snack(context, 'اتضافت ${pages.length} صفحة من ملف PDF على الملف ده');
+    } catch (e) {
+      if (mounted) snack(context, 'تعذر فتح ملف PDF: ${errText(e)} (الملف في «ملفاتي»)');
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -16213,6 +17036,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     }
     setState(() {
       imgs.remove(path);
+      if (_selected == path) _selected = null;
       built = null;
     });
     final ctrl = messenger.showSnackBar(SnackBar(
@@ -16405,6 +17229,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           if (!mounted) return false;
           setState(() {
             imgs[idx] = path;
+            if (_selected == old) _selected = path;
             built = null;
           });
         } catch (e) {
@@ -16436,8 +17261,14 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
 
   Widget _card(String path, int i, bool searching) {
     final cs = Theme.of(context).colorScheme;
+    final selected = _selected == path;
     return Card(
-      shape: kCardShape,
+      shape: selected
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(color: cs.primary, width: 2.5))
+          : kCardShape,
+      color: selected ? cs.primaryContainer : null,
       key: ValueKey(path),
       margin: const EdgeInsets.symmetric(vertical: 4),
       child: InkWell(
@@ -16481,9 +17312,13 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
               const SizedBox(width: 12),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('صفحة ${i + 1} من ${imgs.length}',
+                  Text('صفحة ${i + 1} من ${imgs.length}${selected ? ' • محددة' : ''}',
                       style: const TextStyle(fontWeight: FontWeight.bold)),
-                  const Text('اضغط للمعاينة', style: TextStyle(color: Colors.grey)),
+                  Text(
+                      selected
+                          ? 'الإيصال الجديد هيتحط جوه الصورة دي'
+                          : 'اضغط للمعاينة، وحدّدها لو هتضيف إيصال جواها',
+                      style: const TextStyle(color: Colors.grey)),
                 ]),
               ),
               if (!searching)
@@ -16493,6 +17328,17 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                         padding: EdgeInsets.all(8), child: Icon(Icons.drag_handle_rounded))),
             ]),
             Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+              IconButton(
+                  tooltip: selected ? 'إلغاء تحديد الصورة' : 'تحديد الصورة للإضافة جواها',
+                  icon: Icon(selected
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded),
+                  color: selected ? cs.primary : null,
+                  onPressed: busy ? null : () => _toggleSelect(path)),
+              IconButton(
+                  tooltip: 'مسح إيصال من الصورة',
+                  icon: const Icon(Icons.grid_off_rounded),
+                  onPressed: busy ? null : () => _deleteReceiptFromImage(i)),
               IconButton(
                   tooltip: 'استخراج النص',
                   icon: const Icon(Icons.text_snippet_outlined),
@@ -16535,6 +17381,23 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                           ? const CircularProgressIndicator()
                           : const Text('لسه مفيش صور', style: TextStyle(fontSize: 16)))
                   : Column(children: [
+                      if (_selected != null && imgs.contains(_selected))
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                          child: Card(
+                            color: Theme.of(context).colorScheme.primaryContainer,
+                            child: ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.check_circle_rounded),
+                              title: Text(
+                                  'محدد صورة ${imgs.indexOf(_selected!) + 1}: «تصوير» أو «من المعرض» هيضيف الإيصال جواها في خانة فاضية ٣×٥'),
+                              trailing: TextButton(
+                                onPressed: () => setState(() => _selected = null),
+                                child: const Text('إلغاء التحديد'),
+                              ),
+                            ),
+                          ),
+                        ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                         child: TextField(
@@ -16647,6 +17510,14 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                     onPressed: busy ? null : _addGallery,
                     icon: const Icon(Icons.photo_library_rounded),
                     label: const Text('من المعرض'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: busy ? null : _openPdfIntoFile,
+                    icon: const Icon(Icons.picture_as_pdf_rounded),
+                    label: const Text('افتح PDF'),
                   ),
                 ),
               ]),
