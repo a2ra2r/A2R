@@ -2949,6 +2949,8 @@ class Store {
       await p.remove('pos:$path');
       await p.remove('edit:$path');
       await p.remove('notag:$path');
+      await p.remove('asis:$path');
+      await p.remove('tagwas:$path');
       await p.remove('enh:$path');
       await p.remove('ocr:$path');
       await p.remove('quality:$path');
@@ -3472,6 +3474,43 @@ class Store {
   static Future<bool> tagHidden(String path) async =>
       await noTag(path) || await asIs(path);
 
+  /// إظهار ورقة البيانات بإيد الموظف (زرار الورقة تبديل إظهار/إخفاء).
+  /// حالة الصفحة قبل الإظهار بتتحفظ («asis» صفحة ملف زي ما هي / «notag»
+  /// الموظف كان قافلها)، فالدوسة التانية تشيل الورقة وترجّع الصفحة زي ما
+  /// كانت بالظبط: صفحة الملف ترجع «زي ما هي» من غير تحذير «من غير ورقة».
+  static Future<void> showTag(String path) async {
+    final p = await _p;
+    if (await tagHidden(path)) {
+      await p.setString('tagwas:$path', await asIs(path) ? 'asis' : 'notag');
+    }
+    await setAsIs(path, false);
+    await setNoTag(path, false);
+  }
+
+  /// إخفاء ورقة البيانات بالدوسة التانية: بترجع لحالتها قبل الإظهار لو
+  /// متسجلة، وغير كده الموظف قفل ورقة صفحته بنفسه (تحذير الإرسال يفضل).
+  static Future<void> hideTag(String path) async {
+    final p = await _p;
+    final was = p.getString('tagwas:$path');
+    await p.remove('tagwas:$path');
+    if (was == 'asis') {
+      await setAsIs(path, true); // صفحة ملف: ترجع زي ما كانت بالظبط
+      await setNoTag(path, false);
+    } else {
+      await setAsIs(path, false);
+      await setNoTag(path, true);
+    }
+  }
+
+  /// حالة «قبل الإظهار» بتتنقل للمسار الجديد بعد تعديل الصورة، فالدوسة
+  /// التانية بعد التعديل ترجّع الصفحة زي ما كانت برضه.
+  static Future<void> carryTagWas(String old, String neu) async {
+    if (old == neu) return;
+    final p = await _p;
+    final was = p.getString('tagwas:$old');
+    if (was != null) await p.setString('tagwas:$neu', was);
+  }
+
   /// صورة متحسّنة من ماسح جوجل الكامل: منطبّقش عليها فلتر الإيصال تاني (منع التحسين المزدوج).
   static Future<bool> enhanced(String path) async => (await _p).getBool('enh:$path') ?? false;
 
@@ -3597,6 +3636,7 @@ class Store {
     await p.setStringList('draft', l);
     if (await noTag(old)) await setNoTag(neu, true); // الاختيار يفضل بعد التعديل
     if (await asIs(old)) await setAsIs(neu, true); // صفحة الملف تفضل زي ما هي بعد التعديل
+    await carryTagWas(old, neu);
     if (await enhanced(old)) await setEnhanced(neu, true);
     final profile = await qualityProfile(old);
     if (profile != null) await setQualityProfile(neu, profile);
@@ -3625,6 +3665,7 @@ class Store {
         await p.setStringList('draft', l);
         if (await noTag(old)) await setNoTag(neu, true);
         if (await asIs(old)) await setAsIs(neu, true);
+        await carryTagWas(old, neu);
         if (await enhanced(old)) await setEnhanced(neu, true);
         final profile = await qualityProfile(old);
         if (profile != null) await setQualityProfile(neu, profile);
@@ -4156,7 +4197,7 @@ class Trash {
   static const life = Duration(days: 7);
   static const autoCapBytes = 300 * 1024 * 1024; // التنضيف التلقائي مياخدش أكتر من كده في السلة
   static const key = 'trash';
-  static const _perPathKeys = ['pos:', 'edit:', 'notag:', 'enh:', 'ocr:', 'quality:', 'pendingEdit:'];
+  static const _perPathKeys = ['pos:', 'edit:', 'notag:', 'asis:', 'tagwas:', 'enh:', 'ocr:', 'quality:', 'pendingEdit:'];
 
   static Future<Directory> root() async => Directory('${(await Store.dir()).path}/.trash');
 
@@ -4430,6 +4471,7 @@ void trashSnack(BuildContext context, String? id, VoidCallback after) {
   m.showSnackBar(SnackBar(
     content: const Text('اتنقل لسلة المحذوفات (بيتمسح نهائي بعد ٧ أيام)', textDirection: TextDirection.rtl),
     duration: const Duration(seconds: 6),
+    persist: false, // يختفي لوحده بعد مدته، ميفضلش ثابت
     action: SnackBarAction(
         label: 'رجّع',
         onPressed: () async {
@@ -6592,8 +6634,14 @@ class ReceiptPreview extends StatelessWidget {
       });
 }
 
-void snack(BuildContext context, String m) =>
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+/// تنبيه تحت الشاشة بيختفي لوحده بعد ٣ ثواني. تنبيه واحد بس في المرة:
+/// الجديد يبدّل القديم على طول، فمفيش طابور تنبيهات يفضل ظاهر.
+void snack(BuildContext context, String m) {
+  final messenger = ScaffoldMessenger.of(context);
+  messenger.clearSnackBars();
+  messenger.showSnackBar(
+      SnackBar(content: Text(m), duration: const Duration(seconds: 3)));
+}
 
 /// الألوان المتاحة. الشعار أبيض فمحتاج خلفية غامقة (dark) في كل لون.
 enum AppPalette { gold, silver, blue }
@@ -10149,8 +10197,12 @@ class _BatchScreenState extends State<BatchScreen> {
     final path = img;
     if (path == null) return;
     setState(() => noTag = hide);
-    await Store.setNoTag(path, hide);
-    if (!hide) await Store.setAsIs(path, false); // عايز الورقة تظهر على الصورة المفتوحة
+    // تبديل إظهار/إخفاء: القفل بعد الفتح بيرجّع الصورة زي ما كانت
+    if (hide) {
+      await Store.hideTag(path);
+    } else {
+      await Store.showTag(path);
+    }
   }
 
   /// حفظ الباتش في الأرشيف بعد الإرسال (بدل المسح بعد ١٢ ساعة).
@@ -10495,6 +10547,7 @@ class _BatchScreenState extends State<BatchScreen> {
         } else if (noTag) {
           await Store.setNoTag(comp, true);
         }
+        if (img != null) await Store.carryTagWas(img!, comp);
         await Store.setBatchParts(list, manualOrder: manualOrder);
         await Store.setBatchComposite(comp);
         parts = List.of(list);
@@ -10545,6 +10598,7 @@ class _BatchScreenState extends State<BatchScreen> {
     if (out != path && await Store.asIs(path)) {
       await Store.setAsIs(out, true); // تعديل صورة ملف ميضيفش الورقة لوحده
     }
+    if (out != path) await Store.carryTagWas(path, out);
     if (out != path && isNew) await Store.del(path); // نسخة مؤقتة لسه محدش شافها
     return out;
   }
@@ -10936,6 +10990,7 @@ class _BatchScreenState extends State<BatchScreen> {
       } else if (noTag) {
         await Store.setNoTag(out, true); // الاختيار يفضل بعد التعديل
       }
+      await Store.carryTagWas(cur, out);
       if (keepPos != null && await Store.pos(out) == null) await Store.setPosFor(out, keepPos); // الورقة تفضل مكانها
       await Store.setBatchImg(out); // بتمسح القديمة
       await _show(out);
@@ -16814,45 +16869,45 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     if (_selected == old) _selected = neu;
   }
 
-  /// «إضافة ورقة البيانات» على الصفحة دي بإيد الموظف بس.
+  /// زرار ورقة البيانات تبديل إظهار/إخفاء بإيد الموظف بس: دوسة تظهرها
+  /// ودوسة تانية تشيلها وترجّع الصفحة زي ما كانت بالظبط (صفحة الملف ترجع
+  /// «زي ما هي» من غير ورقة جديدة ومن غير تحذير عند الإرسال).
   Future<void> _addTag(String path) async {
-    if (!noTags.contains(path)) {
-      snack(context, 'ورقة البيانات موجودة على الصفحة دي');
-      return;
+    final show = noTags.contains(path);
+    if (show) {
+      await Store.showTag(path);
+    } else {
+      await Store.hideTag(path);
     }
-    await Store.setAsIs(path, false);
-    await Store.setNoTag(path, false);
-    if (built != null) await Store.clearPdf();
-    if (!mounted) return;
-    setState(() {
-      noTags.remove(path);
-      built = null;
-    });
-    snack(context, 'اتضافت ورقة البيانات على الصفحة');
-  }
-
-  Future<void> _toggleTag(String path) async {
-    if (await Store.asIs(path)) {
-      // صفحة ملف مفتوح زي ما هي: الدوسة دي معناها «أظهر الورقة عليها»
-      await Store.setAsIs(path, false);
-      await Store.setNoTag(path, false);
-      if (built != null) await Store.clearPdf();
-      if (!mounted) return;
-      setState(() {
-        noTags.remove(path);
-        built = null;
-      });
-      return;
-    }
-    final hide = !noTags.contains(path);
-    await Store.setNoTag(path, hide);
     if (built != null) await Store.clearPdf(); // الـ PDF القديم مبقاش مظبوط
     if (!mounted) return;
     setState(() {
-      if (hide) {
-        noTags.add(path);
-      } else {
+      if (show) {
         noTags.remove(path);
+      } else {
+        noTags.add(path);
+      }
+      built = null;
+    });
+    snack(context,
+        show ? 'اتضافت ورقة البيانات على الصفحة' : 'اتشالت ورقة البيانات من الصفحة');
+  }
+
+  /// زرار إظهار/إخفاء الورقة: نفس التبديل بالظبط.
+  Future<void> _toggleTag(String path) async {
+    final show = noTags.contains(path);
+    if (show) {
+      await Store.showTag(path);
+    } else {
+      await Store.hideTag(path);
+    }
+    if (built != null) await Store.clearPdf(); // الـ PDF القديم مبقاش مظبوط
+    if (!mounted) return;
+    setState(() {
+      if (show) {
+        noTags.remove(path);
+      } else {
+        noTags.add(path);
       }
       built = null;
     });
@@ -17542,6 +17597,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     final ctrl = messenger.showSnackBar(SnackBar(
       content: const Text('اتمسح الإيصال'),
       duration: const Duration(seconds: 6),
+      persist: false, // يختفي لوحده بعد مدته، ميفضلش ثابت
       action: SnackBarAction(
         label: 'تراجع',
         onPressed: () async {
@@ -17842,7 +17898,9 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                   color: selected ? cs.primary : null,
                   onPressed: busy ? null : () => _toggleSelect(path)),
               IconButton(
-                  tooltip: 'إضافة ورقة البيانات',
+                  tooltip: noTags.contains(path)
+                      ? 'إضافة ورقة البيانات'
+                      : 'إزالة ورقة البيانات',
                   icon: Icon(Icons.label_rounded,
                       color: noTags.contains(path)
                           ? cs.primary
@@ -20099,6 +20157,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     final ctl = m.showSnackBar(SnackBar(
       content: const Text('الصفحة اتحذفت'),
       duration: const Duration(seconds: 5),
+      persist: false, // يختفي لوحده بعد مدته، ميفضلش ثابت
       action: SnackBarAction(
           label: 'تراجع',
           onPressed: () async {
