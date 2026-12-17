@@ -1822,7 +1822,7 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
 /// layout 2: الورقة فوق الصورة في المكان اللي الموظف اختاره.
 Future<Uint8List> composeBatch(String path, Session s) async {
   final src = await File(path).readAsBytes();
-  if (await Store.noTag(path)) return src; // من غير ورقة
+  if (await Store.tagHidden(path)) return src; // من غير ورقة جديدة (أو صفحة ملف زي ما هي)
   final layout = await Store.batchLayout();
   final sz = await imageSize(src);
   final profile = await Store.qualityProfile(path);
@@ -2671,7 +2671,7 @@ Future<String> sysShareCopy(String path, Session s) async {
 
 Future<Uint8List> composeReceiptImage(String path, Session s, {String? pageLabel}) async {
   final src = await File(path).readAsBytes();
-  if (await Store.noTag(path)) return src;
+  if (await Store.tagHidden(path)) return src;
   final sz = await imageSize(src);
   final maxSide = getMaxSide(await Store.perfMode(), profile: ImageQualityProfile.receipts);
   final img = await decodeImage(src, maxWidth: sz.w > maxSide ? maxSide : null);
@@ -2748,7 +2748,7 @@ Future<File> buildReceiptsPdf(Session s, List<String> receipts,
           profile: ImageQualityProfile.receipts);
       final sz = await imageSize(bytes);
       final imgH = pageW * sz.h / sz.w;
-      final hide = await Store.noTag(receipts[i]);
+      final hide = await Store.tagHidden(receipts[i]);
       Tag? pTag;
       pw.MemoryImage? pTagImg;
       var tw = 0.0, th = 0.0, bandH = 0.0;
@@ -3453,6 +3453,25 @@ class Store {
     }
   }
 
+  /// صفحة/صورة جاية من ملف اتفتح للتعديل: تظهر زي ما هي في الملف بالظبط،
+  /// من غير ما البرنامج يضيف عليها ورقة جديدة (شريط العنوان اللي في الملف
+  /// يفضل زي ما هو ومبيتكررش). الإضافة بتبقى على الصفحة الجديدة اللي
+  /// الموظف يضيفها بس. لو عايز يظهر الورقة عليها يقدر من زرار الورقة.
+  static Future<bool> asIs(String path) async => (await _p).getBool('asis:$path') ?? false;
+
+  static Future<void> setAsIs(String path, bool v) async {
+    final p = await _p;
+    if (v) {
+      await p.setBool('asis:$path', true);
+    } else {
+      await p.remove('asis:$path');
+    }
+  }
+
+  /// الورقة متتضافش على الصورة دي: يا الموظف قفلها، يا هي صفحة ملف مفتوح زي ما هي.
+  static Future<bool> tagHidden(String path) async =>
+      await noTag(path) || await asIs(path);
+
   /// صورة متحسّنة من ماسح جوجل الكامل: منطبّقش عليها فلتر الإيصال تاني (منع التحسين المزدوج).
   static Future<bool> enhanced(String path) async => (await _p).getBool('enh:$path') ?? false;
 
@@ -3577,6 +3596,7 @@ class Store {
     final p = await _p;
     await p.setStringList('draft', l);
     if (await noTag(old)) await setNoTag(neu, true); // الاختيار يفضل بعد التعديل
+    if (await asIs(old)) await setAsIs(neu, true); // صفحة الملف تفضل زي ما هي بعد التعديل
     if (await enhanced(old)) await setEnhanced(neu, true);
     final profile = await qualityProfile(old);
     if (profile != null) await setQualityProfile(neu, profile);
@@ -3604,6 +3624,7 @@ class Store {
         final p = await _p;
         await p.setStringList('draft', l);
         if (await noTag(old)) await setNoTag(neu, true);
+        if (await asIs(old)) await setAsIs(neu, true);
         if (await enhanced(old)) await setEnhanced(neu, true);
         final profile = await qualityProfile(old);
         if (profile != null) await setQualityProfile(neu, profile);
@@ -6701,7 +6722,28 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void initState() {
     super.initState();
+    OpenedFiles.signal.addListener(_onOpenedFile);
     _load();
+  }
+
+  @override
+  void dispose() {
+    OpenedFiles.signal.removeListener(_onOpenedFile);
+    super.dispose();
+  }
+
+  /// ملف اتفتح بـ A2R والبرنامج على واجهة البداية: لو الاسم والوحدة
+  /// متظبطين بندخل على طول والملف بيفتح من غير ما يدوس «ابدأ».
+  /// لو لسه متظبطوش، واجهة البداية بتفضل والملف مستني لحد ما يدخل.
+  void _onOpenedFile() => unawaited(_openFileDirect());
+
+  Future<void> _openFileDirect() async {
+    if (!_ready || _starting || !mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
+    if (await OpenedFiles.checkEarly() && mounted && !_starting &&
+        (ModalRoute.of(context)?.isCurrent ?? false)) {
+      _start();
+    }
   }
 
   Future<void> _load() async {
@@ -6713,6 +6755,7 @@ class _LoginScreenState extends State<LoginScreen> {
       unitName = nz(p.getString('unit'));
       building = nz(p.getString('building'));
     });
+    unawaited(_openFileDirect()); // البرنامج اتفتح على ملف: يدخل على طول
     final rt = widget.resumeTarget;
     if (rt != null && _ready) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -6723,6 +6766,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
   /// أندرويد قفل التطبيق وهو في الكاميرا (رامات قليلة): نرجّع الموظف لنفس الشاشة بدل شاشة الدخول.
   void _resume(String target) {
+    if (_starting) return;
+    _starting = true;
     final u = _unit;
     final n = _name;
     if (u == null || n == null) return;
@@ -8489,9 +8534,11 @@ class AppUpdate {
 
 
 // =====================================================================
-//  فتح ملف من بره البرنامج («فتح باستخدام» / مشاركة) — التمييز لكل مكان:
-//  صورة → الباتش (وينفع تضيف صورة باتش تانية من جوه)،
-//  PDF → البرنامج بيخيّر الموظف: الباتش ولا ملف إيصالات الدفع.
+//  فتح ملف من بره البرنامج («فتح باستخدام» / مشاركة) — بيفتح على طول من
+//  غير واجهة بداية ولا سؤال، والبرنامج بيفهم لوحده:
+//  صورة → الباتش على طول، وPDF → ملف إيصالات الدفع على التعديل على طول.
+//  صفحات الملف تظهر زي ما هي بالظبط من غير إضافة عليها، والإضافة على
+//  الصفحة الجديدة اللي الموظف يضيفها بس.
 // =====================================================================
 class OpenedFiles {
   static const _ch = MethodChannel('a2r/open_files');
@@ -8504,6 +8551,23 @@ class OpenedFiles {
       if (call.method == 'opened') signal.value++;
       return null;
     });
+  }
+
+  /// ملفات وصلت قبل ما الشاشة الرئيسية تفتح (واجهة البداية لسه ظاهرة).
+  static final List<String> _early = [];
+
+  /// في ملف مستني يتفتح؟ بيتنقل للانتظار هنا عشان الشاشة الرئيسية تاخده
+  /// بعد ما واجهة البداية تتخطى، ومفيش حاجة بتضيع.
+  static Future<bool> checkEarly() async {
+    _early.addAll(await takePending());
+    return _early.isNotEmpty;
+  }
+
+  /// كل الملفات المستنية (اللي وصلت بدري + اللي وصلت دلوقتي).
+  static Future<List<String>> takeAll() async {
+    final out = [..._early, ...await takePending()];
+    _early.clear();
+    return out.where((e) => File(e).existsSync()).toList();
   }
 
   static bool isPdf(String path) => path.toLowerCase().endsWith('.pdf');
@@ -8574,6 +8638,7 @@ class OpenedFiles {
               keepOriginal: true,
               profile: ImageQualityProfile.receipts);
           await Store.setEnhanced(saved, true); // صفحة جاهزة: مفيش فلتر تلقائي عليها
+          await Store.setAsIs(saved, true); // صفحة الملف زي ما هي: مفيش ورقة جديدة عليها
           out.add(saved);
           await Store.del(pg); // صورة الصفحة المؤقتة اتحفظت خلاص في المسودة
         }
@@ -8584,43 +8649,6 @@ class OpenedFiles {
       return out;
     } catch (e, st) {
       AppLog.e('opened.pdfPages', e, st);
-      for (final pdf in pdfPaths) {
-        await archiveCopy(pdf);
-      }
-      for (final x in out) {
-        await Store.archivePath(x); // الصفحات اللي اتجهزت متضيعش
-      }
-      rethrow;
-    } finally {
-      Store.working--;
-    }
-  }
-
-  /// PDF (أو أكتر) اختار الموظف يفتحه في الباتش → صفحاته صور باتش محفوظة
-  /// بنفس طريقة صورة الباتش من المعرض (وينفع «ضيف باتش» بعدها من جوه).
-  /// على الفشل نسخ الـ PDF بتروح «ملفاتي» ومفيش حاجة بتضيع.
-  static Future<List<String>> pdfPagesToBatchImages(List<String> pdfPaths) async {
-    Store.working++;
-    final out = <String>[];
-    try {
-      for (final pdf in pdfPaths) {
-        final pages = await _renderPdf(pdf);
-        for (final pg in pages) {
-          final saved = await persistImage(
-              pg, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
-              filter: ScanFilter.adaptive,
-              applyNow: false,
-              profile: ImageQualityProfile.batch);
-          out.add(saved);
-          await Store.del(pg); // صورة الصفحة المؤقتة اتحفظت خلاص
-        }
-      }
-      for (final pdf in pdfPaths) {
-        await Store.del(pdf); // نسخة مؤقتة، الأصل بره البرنامج متلمسش
-      }
-      return out;
-    } catch (e, st) {
-      AppLog.e('opened.pdfBatchPages', e, st);
       for (final pdf in pdfPaths) {
         await archiveCopy(pdf);
       }
@@ -8644,6 +8672,7 @@ class OpenedFiles {
             filter: ScanFilter.adaptive,
             applyNow: false,
             profile: ImageQualityProfile.batch);
+        await Store.setAsIs(saved, true); // الصورة زي ما هي: مفيش ورقة جديدة عليها
         out.add(saved);
       }
       for (final x in paths) {
@@ -8692,6 +8721,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     OpenedFiles.signal.addListener(_onOpenedSignal);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_checkOpenedFiles()); // ملف مفتوح: يفتح على طول
+    });
     _init();
   }
 
@@ -8753,12 +8785,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   bool _openingFiles = false;
 
-  /// ملف وصل من بره («فتح باستخدام»/مشاركة): صورة تروح الباتش، وPDF
-  /// البرنامج بيخيّر الموظف يفتحه في الباتش ولا ملف إيصالات.
+  /// ملف وصل من بره («فتح باستخدام»/مشاركة): بيفتح على طول من غير سؤال —
+  /// صورة تروح الباتش، وPDF يروح ملف الإيصالات على التعديل.
   /// اللي كان مفتوح في نفس المكان بيتحفظ في «ملفاتي» الأول.
   Future<void> _checkOpenedFiles() async {
     if (_openingFiles || !mounted) return;
-    final paths = await OpenedFiles.takePending();
+    final paths = await OpenedFiles.takeAll();
     if (paths.isEmpty || !mounted) return;
     _openingFiles = true;
     try {
@@ -8837,55 +8869,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     await _open(BatchScreen(session: widget.session));
   }
 
-  /// PDF وصل من بره («فتح باستخدام»/مشاركة) أو من زرار الفولدر: البرنامج
-  /// بيخيّر الموظف يفتحه في الباتش ولا ملف إيصالات. الإلغاء بيحفظ نسخة
-  /// الملف في «ملفاتي» ومفيش حاجة بتتمسح.
-  Future<void> _importExternalPdfs(List<String> paths) async {
-    final toBatch = await showDialog<bool>(
-      context: context,
-      builder: (c) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          title: const Text('تفتح ملف PDF فين؟'),
-          content: const Text('اختار المكان اللي هيتفتح فيه الملف للتعديل.'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(c), child: const Text('إلغاء')),
-            TextButton(
-                onPressed: () => Navigator.pop(c, false),
-                child: const Text('ملف إيصالات')),
-            FilledButton(
-                onPressed: () => Navigator.pop(c, true),
-                child: const Text('الباتش')),
-          ],
-        ),
-      ),
-    );
-    if (!mounted) return;
-    if (toBatch == null) {
-      for (final p in paths) {
-        await OpenedFiles.archiveCopy(p);
-      }
-      if (mounted) snack(context, 'الملف اتحفظ في «ملفاتي»');
-      _reload();
-      return;
-    }
-    if (!toBatch) {
-      await _importReceiptPdfs(paths);
-      return;
-    }
-    List<String> imgs;
-    try {
-      imgs = await _withOpenedProgress('بنفتح ملف PDF في الباتش…',
-          () => OpenedFiles.pdfPagesToBatchImages(paths));
-    } catch (e) {
-      if (mounted) {
-        snack(context, 'تعذر فتح ملف PDF: ${errText(e)} (الملف في «ملفاتي»)');
-      }
-      return;
-    }
-    await _openBatchImages(imgs);
-  }
+  /// PDF وصل من بره («فتح باستخدام»/مشاركة) أو من زرار الفولدر: بيفتح
+  /// ملف إيصالات على التعديل على طول، من غير سؤال.
+  Future<void> _importExternalPdfs(List<String> paths) => _importReceiptPdfs(paths);
 
   /// PDF من بره = ملف إيصالات: كل صفحة فيه تبقى صفحة في ملف الإيصالات،
   /// وينفع تضيف/تمسح إيصال من جوه بعد ما يفتح.
@@ -9099,8 +9085,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   /// «افتح ملف للتعديل» (زرار الفولدر شمال «ملفاتي»): مختار النظام بيظهر كل تطبيقات
-  /// الجهاز (متصفحات وصور وملفات)، والتمييز بالمكان: صورة تروح الباتش
-  /// وPDF بيخيّر الموظف باتش ولا ملف إيصالات (اللي كان مفتوح يتحفظ في
+  /// الجهاز (متصفحات وصور وملفات)، والبرنامج بيفهم لوحده من غير سؤال:
+  /// صورة تروح الباتش وPDF يروح ملف الإيصالات (اللي كان مفتوح يتحفظ في
   /// «ملفاتي» الأول).
   Future<void> _pickFileForEdit() async {
     if (busy || _openingFiles) return;
@@ -10051,6 +10037,7 @@ class _BatchScreenState extends State<BatchScreen> {
     if (path == null) return;
     setState(() => noTag = hide);
     await Store.setNoTag(path, hide);
+    if (!hide) await Store.setAsIs(path, false); // عايز الورقة تظهر على الصورة المفتوحة
   }
 
   /// حفظ الباتش في الأرشيف بعد الإرسال (بدل المسح بعد ١٢ ساعة).
@@ -10142,7 +10129,7 @@ class _BatchScreenState extends State<BatchScreen> {
       }
       final p = fitTagPos(p0, t, a);
       if (p.cx != p0.cx || p.cy != p0.cy) await Store.setPosFor(path, p);
-      final nt = await Store.noTag(path);
+      final nt = await Store.tagHidden(path); // صورة ملف مفتوح: زي ما هي من غير ورقة جديدة
       final kp = await Store.isKept(path);
       if (!mounted) return;
       _viewTc.value = Matrix4.identity();
@@ -14659,7 +14646,7 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
       final t = await receiptTag(1000, widget.session);
       final nts = <String>{};
       for (final x in widget.imgs) {
-        if (await Store.noTag(x)) nts.add(x);
+        if (await Store.tagHidden(x)) nts.add(x);
       }
       final sz = await _pdf.exists() ? await _pdf.length() : null;
       final isComp = false;
@@ -16691,6 +16678,18 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   String? _selected; // الصورة المحددة: الإيصال الجديد بيتحط جواها (خانة فاضية ٣×٥)
 
   Future<void> _toggleTag(String path) async {
+    if (await Store.asIs(path)) {
+      // صفحة ملف مفتوح زي ما هي: الدوسة دي معناها «أظهر الورقة عليها»
+      await Store.setAsIs(path, false);
+      await Store.setNoTag(path, false);
+      if (built != null) await Store.clearPdf();
+      if (!mounted) return;
+      setState(() {
+        noTags.remove(path);
+        built = null;
+      });
+      return;
+    }
     final hide = !noTags.contains(path);
     await Store.setNoTag(path, hide);
     if (built != null) await Store.clearPdf(); // الـ PDF القديم مبقاش مظبوط
@@ -16883,7 +16882,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     final nts = <String>{};
     final kp = <String>{};
     for (final x in d) {
-      if (await Store.noTag(x)) nts.add(x);
+      if (await Store.tagHidden(x)) nts.add(x);
       if (await Store.isKept(x)) kp.add(x);
     }
     File? b;
