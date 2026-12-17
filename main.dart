@@ -2142,6 +2142,76 @@ Future<String?> addReceiptIntoSheetImage(String pagePath, String receiptPath,
   }
 }
 
+
+/// بيحط الإيصال في المكان والحجم اللي الموظف اختارهم بالسحب (cx/cy مركز
+/// الإيصال وw عرضه، كلها نسب من الصفحة النهائية). لو [expanded] الصفحة
+/// بتكبر على جنب (عمود جديد على الشمال) والإيصال بييجي فيه، والصفحة
+/// الأصلية بتتزاح يمين زي ما هي من غير ما تتقص ولا تصغر.
+Future<String> addReceiptAtPlacement(String pagePath, String receiptPath,
+    {required double cx,
+    required double cy,
+    required double w,
+    required bool expanded,
+    String? outPath,
+    String prefix = 'r_'}) async {
+  Store.working++;
+  try {
+    final page = await _sheetRgba(pagePath);
+    final finalW = expanded ? (page.w * 4 / 3).round() : page.w;
+    final canvas = Uint8List(finalW * page.h * 4)
+      ..fillRange(0, finalW * page.h * 4, 255);
+    final xOff = finalW - page.w;
+    for (var y = 0; y < page.h; y++) {
+      canvas.setRange((y * finalW + xOff) * 4, (y * finalW + xOff + page.w) * 4,
+          page.rgba, y * page.w * 4);
+    }
+    final rBytes = await File(receiptPath).readAsBytes();
+    final rSize = await imageSize(rBytes);
+    if (rSize.w <= 0 || rSize.h <= 0) throw Exception('صورة الإيصال مش مقروءة');
+    final tw = math.max(1, (w.clamp(0.03, 1.0) * finalW).round());
+    final th = math.max(1, (tw * rSize.h / rSize.w).round());
+    final codec =
+        await ui.instantiateImageCodec(rBytes, targetWidth: tw, targetHeight: th);
+    final fr = await codec.getNextFrame();
+    codec.dispose();
+    final rim = fr.image;
+    try {
+      final bd = await rim.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bd == null) throw Exception('تعذر قراءة صورة الإيصال');
+      final px = _bytesOf(bd);
+      final ox = (cx.clamp(0.0, 1.0) * finalW - rim.width / 2).round();
+      final oy = (cy.clamp(0.0, 1.0) * page.h - rim.height / 2).round();
+      // أبيض تحت الإيصال الأول عشان ميبانش اللي تحته من حوافه
+      for (var y = math.max<int>(0, oy); y < math.min<int>(page.h, oy + rim.height); y++) {
+        var o = (y * finalW + math.max<int>(0, ox)) * 4;
+        for (var x = math.max<int>(0, ox); x < math.min<int>(finalW, ox + rim.width); x++, o += 4) {
+          canvas[o] = 255;
+          canvas[o + 1] = 255;
+          canvas[o + 2] = 255;
+          canvas[o + 3] = 255;
+        }
+      }
+      for (var y = 0; y < rim.height; y++) {
+        final dy = oy + y;
+        if (dy < 0 || dy >= page.h) continue;
+        final sx = ox < 0 ? -ox : 0;
+        final dx = math.max<int>(0, ox);
+        final cw = math.min<int>(rim.width - sx, finalW - dx);
+        if (cw <= 0) continue;
+        canvas.setRange((dy * finalW + dx) * 4, (dy * finalW + dx + cw) * 4, px,
+            (y * rim.width + sx) * 4);
+      }
+    } finally {
+      rim.dispose();
+    }
+    final out = await _writeSheetJpeg(canvas, finalW, page.h, outPath: outPath, prefix: prefix);
+    AppLog.i('sheet place cx=$cx cy=$cy w=$w expanded=$expanded ${finalW}x${page.h}');
+    return out;
+  } finally {
+    Store.working--;
+  }
+}
+
 /// بيمسح إيصال من خانة في الشيت (بيبيّض الخانة) ويرجّع مسار الصورة الجديدة.
 /// الصورة الأصلية مبتتلمسش.
 Future<String> clearSheetCell(String pagePath, int col, int row,
@@ -16229,6 +16299,200 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
 }
 
 
+
+/// مكان الإيصال الجديد على الصفحة: بينزل الأول في مكان فاضي (خانة فاضية
+/// ٣×٥)، ولو مفيش مكان الصفحة بتكبر على جنب وبييجي في العمود الجديد.
+/// اسحبه بصباع للتحكم في مكانه، وكبّره/صغّره بصباعين أو بالشريط، وبعدين ✓.
+class ReceiptPlaceScreen extends StatefulWidget {
+  final String page;
+  final String receipt;
+  const ReceiptPlaceScreen({super.key, required this.page, required this.receipt});
+  @override
+  State<ReceiptPlaceScreen> createState() => _ReceiptPlaceScreenState();
+}
+
+class _ReceiptPlaceScreenState extends State<ReceiptPlaceScreen> {
+  double? pageAspect; // عرض/طول الصفحة الأصلية
+  double receiptAspect = 0.7;
+  bool expanded = false;
+  double cx = 0.5, cy = 0.5, rw = 0.3, _w0 = 0.3;
+  bool ready = false;
+
+  double get finalAspect => (pageAspect ?? 0.7) * (expanded ? 4 / 3 : 1);
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      final pBytes = await File(widget.page).readAsBytes();
+      final pSize = await imageSize(pBytes);
+      final rSize = await imageSize(await File(widget.receipt).readAsBytes());
+      // نسخة صغيرة من الصفحة عشان نلاقي أول خانة فاضية بسرعة
+      final small = await decodeImage(pBytes, maxWidth: 900);
+      ({int col, int row})? cell;
+      try {
+        final bd = await small.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (bd != null) {
+          cell = sheetFirstEmptyCell(_bytesOf(bd), small.width, small.height);
+        }
+      } finally {
+        small.dispose();
+      }
+      if (!mounted) return;
+      final pa = pSize.h <= 0 ? 0.7 : pSize.w / pSize.h;
+      final ra = rSize.h <= 0 ? 0.7 : rSize.w / rSize.h;
+      setState(() {
+        pageAspect = pa;
+        receiptAspect = ra;
+        if (cell != null) {
+          expanded = false;
+          cx = (cell.col + 0.5) / kSheetCols;
+          cy = (cell.row + 0.5) / kSheetRows;
+          rw = math.min(1 / kSheetCols, (1 / kSheetRows) * ra / pa) * 0.94;
+        } else {
+          // مفيش مكان فاضي: الصفحة تكبر على جنب والإيصال ييجي في العمود الجديد
+          expanded = true;
+          cx = 0.125;
+          cy = 0.5 / kSheetRows;
+          rw = math.min(0.25, (1 / kSheetRows) * ra / (pa * 4 / 3)) * 0.94;
+        }
+        rw = rw.clamp(0.05, 1.0).toDouble();
+        ready = true;
+      });
+    } catch (e, st) {
+      AppLog.e('receiptPlace.init', e, st);
+      if (mounted) {
+        setState(() {
+          pageAspect = 0.7;
+          ready = true;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('مكان الإيصال'), actions: [
+        IconButton(
+            tooltip: 'تم',
+            icon: const Icon(Icons.check_rounded),
+            onPressed: ready
+                ? () => Navigator.pop(
+                    context, (cx: cx, cy: cy, w: rw, expanded: expanded))
+                : null),
+      ]),
+      body: SafeArea(
+        child: !ready
+            ? const Center(child: CircularProgressIndicator())
+            : Column(children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                  child: Text(
+                      expanded
+                          ? 'الصورة مفيهاش مكان فاضي، فكبرت على جنب والإيصال جه في العمود الجديد. اسحبه وظبط مكانه وحجمه وبعدين ✓'
+                          : 'الإيصال نزل في مكان فاضي. اسحبه وظبط مكانه وحجمه وبعدين ✓',
+                      style: const TextStyle(fontSize: 13)),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: LayoutBuilder(builder: (_, box) {
+                      var w = box.maxWidth, h = w / finalAspect;
+                      if (h > box.maxHeight) {
+                        h = box.maxHeight;
+                        w = h * finalAspect;
+                      }
+                      final pageW = expanded ? w * 0.75 : w;
+                      final rh = rw * w / receiptAspect;
+                      return Center(
+                        child: SizedBox(
+                          width: w,
+                          height: h,
+                          child: GestureDetector(
+                            onScaleStart: (_) => _w0 = rw,
+                            onScaleUpdate: (d) => setState(() {
+                              cx = (cx + d.focalPointDelta.dx / w)
+                                  .clamp(0.0, 1.0)
+                                  .toDouble();
+                              cy = (cy + d.focalPointDelta.dy / h)
+                                  .clamp(0.0, 1.0)
+                                  .toDouble();
+                              if (d.pointerCount > 1) {
+                                rw = (_w0 * d.scale).clamp(0.05, 1.0).toDouble();
+                              }
+                            }),
+                            child: Stack(children: [
+                              Positioned.fill(
+                                  child: Container(color: Colors.white)),
+                              Positioned(
+                                left: w - pageW,
+                                top: 0,
+                                width: pageW,
+                                height: h,
+                                child: Stack(fit: StackFit.expand, children: [
+                                  Image.file(File(widget.page),
+                                      fit: BoxFit.fill, cacheWidth: 1200),
+                                  const CustomPaint(
+                                      painter: _SheetGridPainter()),
+                                ]),
+                              ),
+                              if (expanded)
+                                Positioned(
+                                  left: 0,
+                                  top: 0,
+                                  width: w - pageW,
+                                  height: h,
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                        border: Border.all(
+                                            color: kAccent, width: 1.5)),
+                                  ),
+                                ),
+                              Positioned(
+                                left: cx * w - rw * w / 2,
+                                top: cy * h - rh / 2,
+                                width: rw * w,
+                                height: rh,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      border:
+                                          Border.all(color: kAccent, width: 2)),
+                                  child: Image.file(File(widget.receipt),
+                                      fit: BoxFit.fill),
+                                ),
+                              ),
+                            ]),
+                          ),
+                        ),
+                      );
+                    }),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(children: [
+                    const Text('الحجم'),
+                    Expanded(
+                      child: Slider(
+                          value: rw.clamp(0.05, 1.0).toDouble(),
+                          min: 0.05,
+                          max: 1,
+                          onChanged: (v) => setState(() => rw = v)),
+                    ),
+                  ]),
+                ),
+              ]),
+      ),
+    );
+  }
+}
+
 /// اختيار خانة من شيت ٣×٥ لمسح الإيصال اللي فيها من الصورة.
 class SheetCellPickerPage extends StatelessWidget {
   final String path;
@@ -16802,7 +17066,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   void _toggleSelect(String path) {
     setState(() => _selected = _selected == path ? null : path);
     if (_selected != null) {
-      snack(context, 'الصورة دي محددة: الإيصال الجديد هيتحط جواها في خانة فاضية');
+      snack(context, 'الصورة دي محددة: الإيصال الجديد هينزل في مكان فاضي جواها وتقدر تتحكم في مكانه وحجمه');
     }
   }
 
@@ -16896,38 +17160,31 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     return path;
   }
 
-  /// إضافة إيصال جوه الصورة المحددة (أول خانة فاضية في الشيت ٣×٥).
-  /// لو الشيت مليان نسأل: يبقى صفحة جديدة ولا نلغي؟ والنسخة اللي قبل
-  /// الإضافة بتفضل في «ملفاتي».
+  /// إضافة إيصال جوه الصورة المحددة: بينزل الأول في مكان فاضي، والموظف
+  /// يتحكم في مكانه وحجمه بالسحب؛ ولو مفيش مكان الصفحة بتكبر على جنب
+  /// وبييجي في العمود الجديد. النسخة اللي قبل الإضافة بتفضل في «ملفاتي».
   Future<void> _addIntoSelected({required bool gallery}) async {
     final target = _selected;
     if (target == null || !imgs.contains(target)) return;
     final receipt = await _captureOneReceipt(gallery: gallery);
     if (receipt == null || !mounted) return;
+    final place =
+        await Navigator.push<({double cx, double cy, double w, bool expanded})>(
+            context,
+            MaterialPageRoute(
+                builder: (_) =>
+                    ReceiptPlaceScreen(page: target, receipt: receipt)));
+    if (!mounted) return;
+    if (place == null) {
+      await Store.archivePath(receipt);
+      if (mounted) snack(context, 'اتلغى، والإيصال اتحفظ في «ملفاتي»');
+      return;
+    }
     setState(() => busy = true);
     try {
-      final neu = await addReceiptIntoSheetImage(target, receipt);
+      final neu = await addReceiptAtPlacement(target, receipt,
+          cx: place.cx, cy: place.cy, w: place.w, expanded: place.expanded);
       if (!mounted) return;
-      if (neu == null) {
-        setState(() => busy = false);
-        final asPage = await askYesNo(context, 'الصورة مليانة',
-            'الشيت ده فيه ١٥ إيصال ومفيهوش خانة فاضية. أضيف الإيصال صفحة جديدة؟',
-            yes: 'صفحة جديدة', no: 'إلغاء');
-        if (!mounted) return;
-        if (asPage) {
-          await Store.addToDraft(receipt);
-          setState(() {
-            imgs.add(receipt);
-            built = null;
-            _selected = null;
-          });
-          snack(context, 'الإيصال اتضاف صفحة جديدة');
-        } else {
-          await Store.archivePath(receipt);
-          snack(context, 'الإيصال اتحفظ في «ملفاتي»');
-        }
-        return;
-      }
       await Store.replaceInDraftArchiving(target, neu);
       await Store.archivePath(receipt); // الإيصال لوحده يفضل في «ملفاتي» برضه
       if (!mounted) return;
@@ -16938,7 +17195,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
         built = null;
       });
       HapticFeedback.lightImpact();
-      snack(context, 'الإيصال اتضاف جوه الصورة، والنسخة اللي قبلها في «ملفاتي»');
+      snack(context,
+          place.expanded
+              ? 'الصفحة كبرت على جنب والإيصال اتضاف فيها، والنسخة اللي قبلها في «ملفاتي»'
+              : 'الإيصال اتضاف جوه الصورة، والنسخة اللي قبلها في «ملفاتي»');
     } catch (e, st) {
       AppLog.e('receipts.addInto', e, st);
       await Store.archivePath(receipt);
@@ -17411,7 +17671,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                               dense: true,
                               leading: const Icon(Icons.check_circle_rounded),
                               title: Text(
-                                  'محدد صورة ${imgs.indexOf(_selected!) + 1}: «تصوير» أو «من المعرض» هيضيف الإيصال جواها في خانة فاضية ٣×٥'),
+                                  'محدد صورة ${imgs.indexOf(_selected!) + 1}: «تصوير» أو «من المعرض» هيضيف الإيصال جواها في مكان فاضي وتتحكم في مكانه وحجمه، ولو مفيش مكان الصفحة هتكبر على جنب'),
                               trailing: TextButton(
                                 onPressed: () => setState(() => _selected = null),
                                 child: const Text('إلغاء التحديد'),
@@ -19536,7 +19796,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
   void _toggleSelectPage(ScanPage pg) {
     setState(() => _selectedPath = _selectedPath == pg.path ? null : pg.path);
     if (_selectedPath != null) {
-      snack(context, 'الصورة دي محددة: الإضافة الجديدة هتتحط جواها في خانة فاضية');
+      snack(context, 'الصورة دي محددة: الإضافة الجديدة هتنزل في مكان فاضي جواها وتقدر تتحكم في مكانها وحجمها');
     }
   }
 
@@ -19629,36 +19889,27 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     }
     final added = await _captureOneScanImage();
     if (added == null || !mounted) return;
+    final place =
+        await Navigator.push<({double cx, double cy, double w, bool expanded})>(
+            context,
+            MaterialPageRoute(
+                builder: (_) =>
+                    ReceiptPlaceScreen(page: target, receipt: added)));
+    if (!mounted) return;
+    if (place == null) {
+      await Store.archivePath(added);
+      if (mounted) snack(context, 'اتلغى، والصورة اتحفظت في «ملفاتي»');
+      return;
+    }
     _setBusy(true, 'بنضيف جوه الصورة...');
     try {
-      final neu = await addReceiptIntoSheetImage(target, added, prefix: 'scan_');
+      final neu = await addReceiptAtPlacement(target, added,
+          cx: place.cx,
+          cy: place.cy,
+          w: place.w,
+          expanded: place.expanded,
+          prefix: 'scan_');
       if (!mounted) return;
-      if (neu == null) {
-        _setBusy(false);
-        final asPage = await askYesNo(context, 'الصورة مليانة',
-            'الصورة دي فيها ١٥ خانة مليانة ومفيهاش خانة فاضية. أضيفها صفحة جديدة؟',
-            yes: 'صفحة جديدة', no: 'إلغاء');
-        if (!mounted) return;
-        if (asPage) {
-          if (_room <= 0) {
-            await Store.archivePath(added);
-            snack(context, 'وصلت للحد: $kScanMaxPages صفحة في المستند');
-            return;
-          }
-          _insert(added);
-          _selectedPath = null;
-          await _persist();
-          if (mounted) {
-            setState(() {});
-            _goto(pages.length - 1);
-          }
-          snack(context, 'اتضافت صفحة جديدة');
-        } else {
-          await Store.archivePath(added);
-          snack(context, 'الصورة اتحفظت في «ملفاتي»');
-        }
-        return;
-      }
       final pg = pages.firstWhere((e) => e.path == target);
       pg.path = neu;
       _selectedPath = neu;
@@ -19668,7 +19919,11 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
       if (mounted) {
         setState(() {});
         _goto(pages.indexOf(pg));
-        snack(context, 'اتضافت جوه الصورة، والنسخة اللي قبلها في «ملفاتي»');
+        snack(
+            context,
+            place.expanded
+                ? 'الصفحة كبرت على جنب واتضافت فيها، والنسخة اللي قبلها في «ملفاتي»'
+                : 'اتضافت جوه الصورة، والنسخة اللي قبلها في «ملفاتي»');
       }
     } catch (e, st) {
       AppLog.e('scanner.addInto', e, st);
@@ -20023,7 +20278,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                         dense: true,
                         leading: const Icon(Icons.check_circle_rounded),
                         title: Text(
-                            'محدد صورة ${pages.indexWhere((e) => e.path == _selectedPath) + 1}: زرار + هيضيف جواها في خانة فاضية ٣×٥'),
+                            'محدد صورة ${pages.indexWhere((e) => e.path == _selectedPath) + 1}: زرار + هيضيف جواها في مكان فاضي وتتحكم في مكانه وحجمه، ولو مفيش مكان الصفحة هتكبر على جنب'),
                         trailing: TextButton(
                           onPressed: () => setState(() => _selectedPath = null),
                           child: const Text('إلغاء التحديد'),
