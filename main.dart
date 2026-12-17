@@ -8491,7 +8491,7 @@ class AppUpdate {
 // =====================================================================
 //  فتح ملف من بره البرنامج («فتح باستخدام» / مشاركة) — التمييز لكل مكان:
 //  صورة → الباتش (وينفع تضيف صورة باتش تانية من جوه)،
-//  PDF → ملف إيصالات الدفع (صفحاته بتبقى صفحات الملف).
+//  PDF → البرنامج بيخيّر الموظف: الباتش ولا ملف إيصالات الدفع.
 // =====================================================================
 class OpenedFiles {
   static const _ch = MethodChannel('a2r/open_files');
@@ -8584,6 +8584,43 @@ class OpenedFiles {
       return out;
     } catch (e, st) {
       AppLog.e('opened.pdfPages', e, st);
+      for (final pdf in pdfPaths) {
+        await archiveCopy(pdf);
+      }
+      for (final x in out) {
+        await Store.archivePath(x); // الصفحات اللي اتجهزت متضيعش
+      }
+      rethrow;
+    } finally {
+      Store.working--;
+    }
+  }
+
+  /// PDF (أو أكتر) اختار الموظف يفتحه في الباتش → صفحاته صور باتش محفوظة
+  /// بنفس طريقة صورة الباتش من المعرض (وينفع «ضيف باتش» بعدها من جوه).
+  /// على الفشل نسخ الـ PDF بتروح «ملفاتي» ومفيش حاجة بتضيع.
+  static Future<List<String>> pdfPagesToBatchImages(List<String> pdfPaths) async {
+    Store.working++;
+    final out = <String>[];
+    try {
+      for (final pdf in pdfPaths) {
+        final pages = await _renderPdf(pdf);
+        for (final pg in pages) {
+          final saved = await persistImage(
+              pg, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
+              filter: ScanFilter.adaptive,
+              applyNow: false,
+              profile: ImageQualityProfile.batch);
+          out.add(saved);
+          await Store.del(pg); // صورة الصفحة المؤقتة اتحفظت خلاص
+        }
+      }
+      for (final pdf in pdfPaths) {
+        await Store.del(pdf); // نسخة مؤقتة، الأصل بره البرنامج متلمسش
+      }
+      return out;
+    } catch (e, st) {
+      AppLog.e('opened.pdfBatchPages', e, st);
       for (final pdf in pdfPaths) {
         await archiveCopy(pdf);
       }
@@ -8716,8 +8753,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   bool _openingFiles = false;
 
-  /// ملف وصل من بره («فتح باستخدام»/مشاركة): صورة تروح الباتش، وPDF يروح
-  /// ملف إيصالات. اللي كان مفتوح في نفس المكان بيتحفظ في «ملفاتي» الأول.
+  /// ملف وصل من بره («فتح باستخدام»/مشاركة): صورة تروح الباتش، وPDF
+  /// البرنامج بيخيّر الموظف يفتحه في الباتش ولا ملف إيصالات.
+  /// اللي كان مفتوح في نفس المكان بيتحفظ في «ملفاتي» الأول.
   Future<void> _checkOpenedFiles() async {
     if (_openingFiles || !mounted) return;
     final paths = await OpenedFiles.takePending();
@@ -8727,7 +8765,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       final images = paths.where((e) => !OpenedFiles.isPdf(e)).toList();
       final pdfs = paths.where(OpenedFiles.isPdf).toList();
       if (images.isNotEmpty) await _importBatchImages(images);
-      if (pdfs.isNotEmpty && mounted) await _importReceiptPdfs(pdfs);
+      if (pdfs.isNotEmpty && mounted) await _importExternalPdfs(pdfs);
     } finally {
       _openingFiles = false;
     }
@@ -8770,6 +8808,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       if (mounted) snack(context, 'تعذر فتح الصورة في الباتش: ${errText(e)} (الملف في «ملفاتي»)');
       return;
     }
+    await _openBatchImages(imgs);
+  }
+
+  /// فتح صور باتش محفوظة جاهزة: اللي كان مفتوح يروح «ملفاتي» الأول،
+  /// صورة واحدة تبقى صورة الباتش وأكتر يبقوا باتشات جنب بعض.
+  Future<void> _openBatchImages(List<String> imgs) async {
     if (!mounted || imgs.isEmpty) return;
     _backToMain();
     await Store.stashCurrent(true); // الباتش اللي كان مفتوح يروح «ملفاتي»
@@ -8791,6 +8835,56 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         ? 'الصورة اتفتحت في الباتش'
         : '${imgs.length} صور اتفتحوا في الباتش');
     await _open(BatchScreen(session: widget.session));
+  }
+
+  /// PDF وصل من بره («فتح باستخدام»/مشاركة) أو من زرار الفولدر: البرنامج
+  /// بيخيّر الموظف يفتحه في الباتش ولا ملف إيصالات. الإلغاء بيحفظ نسخة
+  /// الملف في «ملفاتي» ومفيش حاجة بتتمسح.
+  Future<void> _importExternalPdfs(List<String> paths) async {
+    final toBatch = await showDialog<bool>(
+      context: context,
+      builder: (c) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تفتح ملف PDF فين؟'),
+          content: const Text('اختار المكان اللي هيتفتح فيه الملف للتعديل.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c), child: const Text('إلغاء')),
+            TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('ملف إيصالات')),
+            FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('الباتش')),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (toBatch == null) {
+      for (final p in paths) {
+        await OpenedFiles.archiveCopy(p);
+      }
+      if (mounted) snack(context, 'الملف اتحفظ في «ملفاتي»');
+      _reload();
+      return;
+    }
+    if (!toBatch) {
+      await _importReceiptPdfs(paths);
+      return;
+    }
+    List<String> imgs;
+    try {
+      imgs = await _withOpenedProgress('بنفتح ملف PDF في الباتش…',
+          () => OpenedFiles.pdfPagesToBatchImages(paths));
+    } catch (e) {
+      if (mounted) {
+        snack(context, 'تعذر فتح ملف PDF: ${errText(e)} (الملف في «ملفاتي»)');
+      }
+      return;
+    }
+    await _openBatchImages(imgs);
   }
 
   /// PDF من بره = ملف إيصالات: كل صفحة فيه تبقى صفحة في ملف الإيصالات،
@@ -9006,7 +9100,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   /// «افتح ملف للتعديل» (زرار الفولدر شمال «ملفاتي»): مختار النظام بيظهر كل تطبيقات
   /// الجهاز (متصفحات وصور وملفات)، والتمييز بالمكان: صورة تروح الباتش
-  /// وPDF يروح ملف الإيصالات (اللي كان مفتوح يتحفظ في «ملفاتي» الأول).
+  /// وPDF بيخيّر الموظف باتش ولا ملف إيصالات (اللي كان مفتوح يتحفظ في
+  /// «ملفاتي» الأول).
   Future<void> _pickFileForEdit() async {
     if (busy || _openingFiles) return;
     String? picked;
@@ -9019,7 +9114,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
     if (picked == null || !mounted) return;
     if (OpenedFiles.isPdf(picked)) {
-      await _importReceiptPdfs([picked]);
+      await _importExternalPdfs([picked]);
     } else {
       await _importBatchImages([picked]);
     }
