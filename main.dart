@@ -27,6 +27,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 //  إعدادات عامة
 // =====================================================================
 
+/// الأسماء والوحدات بتتبني جوه التطبيق من ملف data.xlsx وقت البناء (assets/data.json).
 const kVersion = String.fromEnvironment('APP_VERSION', defaultValue: 'dev');
 const kImageQualityRevision = 'receipt-q5-smooth';
 
@@ -155,37 +156,150 @@ int _getMaxSideBase(PerfMode mode) {
 //  البيانات (افتراضية مدمجة + تحديث من GitHub)
 // =====================================================================
 
-/// الموظف بيكتب اسمه واسم وحدته مرة واحدة وبيتحفظوا على التليفون.
-/// مفيش أي أسماء أو وحدات أو أرقام أجهزة جوه الكود.
+class Unit {
+  final int num;
+  final String name;
+  final String tid;
+  final List<String> buildings;
+  const Unit(this.num, this.name, this.tid, [this.buildings = const []]);
+
+  factory Unit.fromJson(Map<String, dynamic> j) => Unit(
+        double.parse(j['num'].toString().trim()).toInt(),
+        (j['name'] as String).trim(),
+        j['tid'].toString().trim(),
+        ((j['buildings'] as List?) ?? const []).map((e) => e.toString()).toList(),
+      );
+
+  /// اسم الوحدة للملفات: بدون همزات/أقواس، والمسافات نقط
+  String get slug => name
+      .replaceAll(RegExp('[أإآ]'), 'ا')
+      .replaceAll(RegExp(r'[()\\/:*?"<>|]'), ' ')
+      .trim()
+      .split(RegExp(r'[\s.]+'))
+      .join('.');
+}
+
 class Session {
   final String name;
-  final String unitName;
-  Session(this.name, this.unitName);
+  final Unit unit;
+  final String? building;
+  Session(this.name, this.unit, this.building);
 
   String get date {
     final n = DateTime.now();
     return '${n.day.toString().padLeft(2, '0')}/${n.month.toString().padLeft(2, '0')}/${n.year}';
   }
 
-  /// اسم الوحدة صالح لاسم ملف (من غير رموز ممنوعة ومن غير مسافات زيادة)
-  String get unitFile => unitName
-      .replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ')
-      .trim()
-      .split(RegExp(r'\s+'))
-      .join(' ');
-
-  String get _dm {
+  /// مثال: 8.المنتزه.1.يوم.14.11
+  String get pdfName {
     final n = DateTime.now();
-    return '${n.day}.${n.month}';
+    return '${unit.num}.${unit.slug}.يوم.${n.day}.${n.month}';
   }
 
-  /// مثال: المنتزه 1 16.11
-  String get pdfName => '$unitFile $_dm';
+  String get batchName => '${unit.num}';
 
-  String get batchName => 'باتش $unitFile $_dm';
+  /// البيانات اللي بتتكتب على الورقة (عشان نعرف لو الحساب اتغيّر بعد ما الـ PDF اتعمل)
+  String get who => '$name|${unit.name}|${unit.tid}|${building ?? ''}';
+}
 
-  /// B9: مفتاح «اتبعت النهارده» للوحدة (من غير الفاصلة و | اللي بيستخدمهم التخزين)
-  String get sentKey => unitFile.replaceAll(RegExp('[,|]'), ' ');
+const _defNames = <String>[
+  'خالد محمد',
+  'محمد السيد دندن',
+  'احمد وليد',
+  'محمد زكريا',
+  'احمد مصطفى',
+  'زياد أحمد',
+  'مصطفى محمد',
+  'ادهم ماهر',
+  'احمد سعيد',
+  'عبدالله محمد',
+  'محمد مجدى',
+  'سماح جمال',
+  'امير حسين',
+  'كريم صبرى',
+  'احمد مجدى',
+  'عمر فتحى',
+  'محمد احمد',
+  'احمد جابر',
+  'باسم محمد',
+  'باسم مصطفى',
+  'احمد رمضان',
+];
+
+const _abis = ['تحت', 'فوق', 'المركز الزكي'];
+const _borg = ['برج العرب', 'محرم بيك', 'ابيس', 'الرحلات', 'المنتزه'];
+const _montaza = ['الاداري تحت', 'الاداري فوق', 'المركز الزكي'];
+const _moharam = ['محرم بيك', 'محرم بيك 1', 'محرم بيك 2'];
+const _agami = ['العجمي', 'الملاكي'];
+const _qabbari = ['النقل'];
+
+const _defUnits = <Unit>[
+  Unit(1, 'أبيس 1', '50335710', _abis),
+  Unit(2, 'أبيس 2', '50335993', _abis),
+  Unit(3, 'أبيس 3', '50335987', _abis),
+  Unit(4, 'برج العرب 1', '50325716', _borg),
+  Unit(5, 'برج العرب 2', '50335998', _borg),
+  Unit(6, 'برج العرب 3', '50335994', _borg),
+  Unit(7, 'برج العرب 4', '50335711', _borg),
+  Unit(8, 'المنتزه 1', '50382298', _montaza),
+  Unit(9, 'المنتزه 2', '50382315', _montaza),
+  Unit(10, 'المنتزه 3', '50383712', _montaza),
+  Unit(11, 'محرم بك 1', '50382306', _moharam),
+  Unit(12, 'محرم بك 2', '50382316', _moharam),
+  Unit(13, 'العجمي 1', '50382308', _agami),
+  Unit(14, 'العجمي 2', '50383706', _agami),
+  Unit(15, 'أبيس (احتياطي)', '50325765', _abis),
+  Unit(16, 'برج العرب (احتياطي 1)', '50322364', _borg),
+  Unit(17, 'برج العرب (احتياطي 2)', '50322361', _borg),
+  Unit(18, 'المنتزه (احتياطي)', '50382150', _montaza),
+  Unit(19, 'محرم بك (احتياطي)', '50381092', _moharam),
+  Unit(20, 'العجمي (احتياطي)', '50381077', _agami),
+  Unit(21, 'القباري', '50382300', _qabbari),
+  Unit(22, 'مصطفى كامل', '50383702'),
+  Unit(23, 'مديرية الأمن', '50382312'),
+  Unit(24, 'ميناء الإسكندرية', '50383699'),
+  Unit(25, 'خدمات مصر', '50383700'),
+];
+
+/// البيانات الحالية: بتبدأ بالمدمجة وبعدين بتتحمّل من ملف الإكسل (assets/data.json).
+/// لو الملف فيه غلط، التطبيق يكمل بالبيانات المدمجة.
+class AppData {
+  static List<String> names = List.of(_defNames);
+  static List<Unit> units = List.of(_defUnits);
+  static final ValueNotifier<int> rev = ValueNotifier(0);
+  static final ValueNotifier<String> status = ValueNotifier('بيانات مدمجة');
+
+  static bool _apply(String raw) {
+    try {
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      final n = (j['names'] as List)
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final u = (j['units'] as List)
+          .map((e) => Unit.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      if (n.isEmpty || u.isEmpty) return false;
+      if (u.any((x) => x.name.isEmpty || x.tid.isEmpty)) return false;
+      names = n;
+      units = u;
+      rev.value++;
+      return true;
+    } catch (e, st) {
+      AppLog.e('_apply', e, st);
+      return false;
+    }
+  }
+
+  /// بيحمّل البيانات من ملف الإكسل اللي اتحوّل وقت البناء. لو فيه مشكلة بيكمل بالبيانات المدمجة.
+  static Future<void> load() async {
+    try {
+      final raw = await rootBundle.loadString('assets/data.json');
+      if (_apply(raw)) status.value = 'بيانات من ملف الإكسل';
+    } catch (e, st) {
+      AppLog.e('load', e, st);
+    }
+  }
 }
 
 // =====================================================================
@@ -210,6 +324,7 @@ enum ScanFilter {
   clean,
   adaptive, // Append only: existing saved filter indices stay valid.
   gentle, // Fast color-preserving enhancement, append only.
+  sheetAuto, // تحسين الشيت: تصوير مايل/إضاءة ضعيفة (أقوى من «إيصال»)، append only.
 }
 
 /// ترتيب وأسماء الفلاتر في الشاشة (الإيصالات الأول لأنها الأهم).
@@ -220,6 +335,7 @@ const kFilterOrder = <ScanFilter>[
   ScanFilter.thermal,
   ScanFilter.receiptBw,
   ScanFilter.adaptive,
+  ScanFilter.sheetAuto,
   ScanFilter.original,
   ScanFilter.gentle,
   ScanFilter.clean,
@@ -245,6 +361,7 @@ const kFilterLabels = <ScanFilter, String>{
   ScanFilter.lighten: 'تفتيح',
   ScanFilter.sharpen: 'حدة',
   ScanFilter.clean: 'تنضيف',
+  ScanFilter.sheetAuto: 'تحسين الشيت',
 };
 
 /// فلاتر الإيصال: بتعدي على _cleanJob (تقدير لون الورق وقسمة الصورة عليه) قبل أي مصفوفة ألوان.
@@ -252,7 +369,8 @@ bool isCleanFilter(ScanFilter f) =>
     f == ScanFilter.receipt ||
     f == ScanFilter.thermal ||
     f == ScanFilter.receiptBw ||
-    f == ScanFilter.clean;
+    f == ScanFilter.clean ||
+    f == ScanFilter.sheetAuto;
 
 /// الحراري الباهت وإيصال الأبيض والأسود بيستخدموا منحنى أقوى عشان الكتابة الخفيفة متختفيش.
 bool usesThermalClean(ScanFilter f) => f == ScanFilter.thermal || f == ScanFilter.receiptBw;
@@ -356,7 +474,7 @@ final _adaptiveCache = <String, ScanFilter>{};
 ScannerMode receiptScannerMode(ScanFilter filter,bool full) =>
     filter == ScanFilter.adaptive ? ScannerMode.base : (full ? ScannerMode.full : ScannerMode.base);
 
-const automaticReceiptFilters = <ScanFilter>{ScanFilter.receipt, ScanFilter.thermal, ScanFilter.receiptBw};
+const automaticReceiptFilters = <ScanFilter>{ScanFilter.receipt, ScanFilter.thermal, ScanFilter.receiptBw, ScanFilter.sheetAuto};
 /// One tiny-sample histogram. Select only the three receipt treatments requested.
 ScanFilter chooseImageFilter(Uint8List rgba, int w, int h) {
   final hist=List<int>.filled(256,0);
@@ -372,6 +490,9 @@ ScanFilter chooseImageFilter(Uint8List rgba, int w, int h) {
   }
   if(n<16)return ScanFilter.receipt;
   final low=_histPct(hist,n,.08),mid=_histPct(hist,n,.50),high=_histPct(hist,n,.92);
+  // إضاءة ضعيفة فعلاً/ظل تقيل: «تحسين الشيت» الأقوى (تطبيع محلي أوسع + تباين وحدة أعلى).
+  // الأصل بيتحفظ دايماً (baseOf) والموظف يقدر يغيّر الفلتر أو يقارن بالأصل قبل الحفظ.
+  if(mid<150 || high<185)return ScanFilter.sheetAuto;
   // Warm/shadowed receipts need local paper normalization, not a mild RGB tint.
   if(colored/n>.07 || mid<170 || high<205)return ScanFilter.receipt;
   // Faint ink: use the thermal curve, without the harder photocopy threshold.
@@ -600,6 +721,7 @@ List<double> editMatrix(ScanFilter f, double contrast, double brightness, [List<
     case ScanFilter.adaptive: // Resolved before preview/render; identity is the safe fallback.
     case ScanFilter.original:
     case ScanFilter.receipt: // المعالجة الحقيقية في _cleanJob، والمصفوفة هنا للتباين والسطوع بس
+    case ScanFilter.sheetAuto:
     case ScanFilter.thermal:
     case ScanFilter.clean:
     case ScanFilter.sharpen: // الحدة بتتطبق في _sharpenJob
@@ -715,7 +837,11 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
   final photocopy = (a['photocopy'] as bool?) ?? false;
   final th = (a['th'] as bool?) ?? false; // Thermal paper: finer background grid and its own smooth curve.
   final plain = (a['plain'] as bool?) ?? false; // تنضيف بس: إزالة ظلال وإضاءة من غير منحنى ألوان
-  final bs = math.max(th ? 12 : 16, (math.max(w, h) / (th ? 48 : 40)).round());
+  // «تحسين الشيت»: بلاطات أكبر (خلفية أنعم فالظل المتدرج بيروح من غير هالة حوالين الإيصالات)
+  // + تقدير ورق أفتح + منحنى تباين وحدة أقوى. اتعاير محلياً على صفحات حقيقية مُضعّفة صناعياً
+  // (إضاءة ضعيفة/ظل/دفء/ضبابية): تباين وحدة أعلى من «إيصال» بحوالي ٨-١٠٪.
+  final sheet = (a['sheet'] as bool?) ?? false;
+  final bs = math.max(th ? 12 : 16, (math.max(w, h) / (th ? 48 : (sheet ? 24 : 40))).round());
   final gw = (w + bs - 1) ~/ bs, gh = (h + bs - 1) ~/ bs;
   final bg = List.generate(3, (_) => List<double>.filled(gw * gh, 255.0));
   final hist = List<int>.filled(256, 0);
@@ -731,7 +857,7 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
           hist[(src[i] * 54 + src[i + 1] * 183 + src[i + 2] * 19) >> 8]++;
         }
       }
-      final target = ((x1 - x0) * (y1 - y0) * 0.8).floor();
+      final target = ((x1 - x0) * (y1 - y0) * (sheet ? 0.85 : 0.8)).floor();
       var acc = 0, thr = 255;
       for (var t = 0; t < 256; t++) {
         acc += hist[t];
@@ -785,8 +911,8 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
 
   // One smooth tone curve after local paper normalization. No stacked
   // thermal + threshold curve, and no discontinuity around pale strokes.
-  final wp = th ? 242.0 : (plain ? 255.0 : 238.0);
-  final gam = photocopy ? 1.25 : (th ? 1.65 : (plain ? 1.0 : 1.25));
+  final wp = th ? 242.0 : (plain ? 255.0 : (sheet ? 235.0 : 238.0));
+  final gam = photocopy ? 1.25 : (th ? 1.65 : (plain ? 1.0 : (sheet ? 1.35 : 1.25)));
   final black = photocopy ? 45.0 : 0.0;
   final lut = List<int>.generate(256, (i) {
     final t = ((i - black) / (wp - black)).clamp(0.0, 1.0);
@@ -845,7 +971,7 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
   }
 
   // حدة ذكية تحسّن النص وتمنع تشويش الورق الأبيض
-  final k = th ? 0.30 : (plain ? 0.15 : 0.35);
+  final k = th ? 0.30 : (plain ? 0.15 : (sheet ? 0.45 : 0.35));
   final cp = Uint8List.fromList(out);
   final row = w * 4;
   for (var y = 1; y < h - 1; y++) {
@@ -864,7 +990,8 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
 
 /// بتطبّق فلتر الإيصال على ui.Image وبترجّع صورة جديدة (الأصلية مبتتمسحش).
 Future<ui.Image> cleanUiImage(ui.Image img,
-    {bool gray = false, bool thermal = false, bool plain = false, bool photocopy = false}) async {
+    {bool gray = false, bool thermal = false, bool plain = false, bool photocopy = false,
+     bool sheet = false}) async {
   final w = img.width, h = img.height;
   final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
   if (bd == null) throw Exception('تعذر قراءة الصورة');
@@ -876,6 +1003,7 @@ Future<ui.Image> cleanUiImage(ui.Image img,
     'gray': gray,
     'th': thermal,
     'photocopy': photocopy,
+    'sheet': sheet,
   });
   final comp = Completer<ui.Image>();
   ui.decodeImageFromPixels(rgba, w, h, ui.PixelFormat.rgba8888, comp.complete);
@@ -906,7 +1034,8 @@ Future<Uint8List> applyFilter(Uint8List bytes, ScanFilter f,
     ui.Image out;
     if (isCleanFilter(f)) {
       final c = await cleanUiImage(img, thermal: usesThermalClean(f),
-          plain: f == ScanFilter.clean, photocopy: f == ScanFilter.receiptBw);
+          plain: f == ScanFilter.clean, photocopy: f == ScanFilter.receiptBw,
+          sheet: f == ScanFilter.sheetAuto);
       out = c;
     } else {
       final raw = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
@@ -1029,6 +1158,25 @@ Map<String, dynamic> _qualityJob(Map<String, dynamic> a) {
     }
   }
   final satFrac = rn == 0 ? 0.0 : sat / rn;
+  // تفاوت الظل: متوسط سطوع أرباع نص الصورة. ظل إيد/موبايل على جزء من الشيت
+  // بينزّل ربع عن الباقي جامد، بينما الكتابة لوحدها متعملش فرق بالحجم ده.
+  final qSum = List<double>.filled(4, 0);
+  final qCnt = List<int>.filled(4, 0);
+  final mx = (x0 + x1) ~/ 2, my = (y0 + y1) ~/ 2;
+  for (var y = y0; y < y1; y++) {
+    for (var x = x0; x < x1; x++) {
+      final qi = (y >= my ? 2 : 0) + (x >= mx ? 1 : 0);
+      qSum[qi] += lum[y * w + x];
+      qCnt[qi]++;
+    }
+  }
+  var quadMin = 255.0, quadMax = 0.0;
+  for (var i = 0; i < 4; i++) {
+    if (qCnt[i] == 0) continue;
+    final m = qSum[i] / qCnt[i];
+    if (m < quadMin) quadMin = m;
+    if (m > quadMax) quadMax = m;
+  }
   return <String, dynamic>{
     'p90': p90,
     'sharp': sharp,
@@ -1036,11 +1184,13 @@ Map<String, dynamic> _qualityJob(Map<String, dynamic> a) {
     'tiles': ratios.length,
     'sat': satFrac,
     'p75': p75,
+    'quadMin': quadMin,
+    'quadMax': quadMax,
   };
 }
 
 /// قرار التحذير من نتيجة الفحص (منفصل عشان يتجرّب لوحده).
-String? qualityVerdict(Map<String, dynamic> r) {
+String? qualityVerdict(Map<String, dynamic> r, {bool sheet = false}) {
   final p90 = r['p90'] as int;
   final sharp = (r['sharp'] as num?)?.toDouble();
   final aniso = (r['aniso'] as num?)?.toDouble();
@@ -1056,15 +1206,70 @@ String? qualityVerdict(Map<String, dynamic> r) {
   if (sat >= 0.01 && sat < 0.6 && p75 < 240) {
     return 'في لمعة على الورقة ممكن تمسح أرقام. ميّل الموبايل شوية أو اطفي الكشاف وصوّر تاني';
   }
+  // ظل على جزء من الشيت (لصور الإيصالات بس، عشان مكتب غامق في صورة باتش مينبّهش على الفاضي).
+  // تنبيه بس: «تحسين الشيت» بيعالج أغلبه، والموظف يقدر يكمّل زي ما هو.
+  if (sheet) {
+    final qMin = (r['quadMin'] as num?)?.toDouble();
+    final qMax = (r['quadMax'] as num?)?.toDouble();
+    if (qMin != null && qMax != null && qMax - qMin > 70 && qMin < 150 && qMax > 200) {
+      return 'في ظل على جزء من الشيت. لو الأرقام باينة كمّل، وفلتر «تحسين الشيت» هيظبطه، أو صوّر من غير ما إيدك/الموبايل يعملوا ظل';
+    }
+  }
+  return null;
+}
+
+/// تنبيه دقة الشيت: أصغر ضلع أقل من كده الأرقام الصغيرة في ١٠-١٥ إيصال بتضعف في العدّ.
+/// null = الدقة كفاية. تنبيه بس، مبيمنعش الحفظ ولا الإرسال.
+String? sheetResolutionHint(int w, int h) {
+  if (w <= 0 || h <= 0) return null;
+  if (math.min(w, h) >= 1300) return null;
+  return 'دقة الصورة قليلة ($w×$h) والأرقام الصغيرة ممكن متتقراش. قرّب الموبايل من الشيت أو صوّر بكاميرا A2R بأقصى دقة';
+}
+
+/// إرشاد تأطير حي من أركان الورقة المكتشفة (TL,TR,BR,BL كنسب 0..1 من المعاينة).
+/// [aspect] = عرض المعاينة/طولها عشان زاوية الميل تتحسب صح. بيرجّع إرشاد واحد
+/// بالأولوية (حافة مقصوصة ← بعيد ← منظور/ميل ← لفّة) أو null لو التأطير تمام.
+/// إرشاد بس: مبيمنعش التصوير ولا التصوير التلقائي.
+String? sheetGuideHint(List<Offset>? q, {double aspect = 0.5}) {
+  if (q == null || q.length != 4) return null;
+  var minX = 1.0, minY = 1.0, maxX = 0.0, maxY = 0.0;
+  for (final o in q) {
+    minX = math.min(minX, o.dx);
+    minY = math.min(minY, o.dy);
+    maxX = math.max(maxX, o.dx);
+    maxY = math.max(maxY, o.dy);
+  }
+  if (minX < 0.02 || minY < 0.02 || maxX > 0.98 || maxY > 0.98) {
+    return 'الورقة لازقة في حرف الشاشة — بعّد الموبايل سنة عشان الحواف متتقصش';
+  }
+  final topW = (q[1] - q[0]).distance, botW = (q[2] - q[3]).distance;
+  final leftH = (q[3] - q[0]).distance, rightH = (q[2] - q[1]).distance;
+  final wAvg = (topW + botW) / 2;
+  if (wAvg < 0.62) {
+    return 'قرّب الموبايل شوية وخلّي الشيت يملأ الإطار — كده الأرقام هتطلع أوضح';
+  }
+  double ratio(double a, double b) =>
+      (math.max(a, b) - math.min(a, b)) / math.max(0.01, math.max(a, b));
+  if (ratio(topW, botW) > 0.12 || ratio(leftH, rightH) > 0.12) {
+    return 'الموبايل مايل على الورقة — خلّيه موازي للمكتب ووسّط الشيت في الإطار';
+  }
+  final ang = math.atan2(q[1].dy - q[0].dy, (q[1].dx - q[0].dx) * aspect).abs();
+  if (ang > 0.07) {
+    return 'الشيت ملفوف سنة — عدّله أو لفّ الموبايل عشان الصفوف تبقى مستقيمة';
+  }
   return null;
 }
 
 /// فحص سريع بعد التصوير داخل Isolate (بدون تجميد الواجهة): بيرجّع رسالة تحذير أو null لو الصورة تمام.
 /// بيتعمل على نسخة لحد 1200 بكسل (مش 400) عشان الكلام الصغير في الإيصال يبان لو مهزوز.
-Future<String?> qualityWarning(String path) async {
+Future<String?> qualityWarning(String path, {bool sheet = false}) async {
   try {
     final raw = await File(path).readAsBytes();
     final sz = await imageSize(raw);
+    if (sheet) {
+      final res = sheetResolutionHint(sz.w, sz.h);
+      if (res != null) return res;
+    }
     final img = await decodeImage(raw, maxWidth: sz.w > 1200 ? 1200 : null);
     final w = img.width, h = img.height;
     final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
@@ -1078,7 +1283,7 @@ Future<String?> qualityWarning(String path) async {
     AppLog.i('quality ${w}x$h p90=${r['p90']} sharp=${(r['sharp'] as num?)?.toStringAsFixed(2)} '
         'aniso=${(r['aniso'] as num?)?.toStringAsFixed(2)} tiles=${r['tiles']} '
         'sat=${((r['sat'] as num) * 100).toStringAsFixed(1)}% p75=${r['p75']}');
-    return qualityVerdict(r);
+    return qualityVerdict(r, sheet: sheet);
   } catch (e, st) {
     AppLog.e('qualityWarning', e, st);
     return null;
@@ -1353,9 +1558,9 @@ Future<Tag> receiptTag(double w, Session s, {bool batch = false, String? pageLab
 
 Future<Tag> _renderTag(double w, Session s, {bool batch = false, String? pageLabel}) async {
   final fs = w * kTagFont * (batch ? 1.0 : kReceiptTagScale);
-  final unitLine = s.unitName;
+  final unitLine = s.building == null ? s.unit.name : '${s.unit.name} - ${s.building}';
   final l1 = _tp('${s.name}  |  $unitLine', fs, TextDirection.rtl);
-  final baseL2 = _isoLtr(s.date);
+  final baseL2 = batch ? _isoLtr(s.date) : '${_isoLtr('TID: ${s.unit.tid}')}  |  ${_isoLtr(s.date)}';
   final l2 = _tp(baseL2, fs, TextDirection.rtl);
   // رقم الصفحة بترتيبها: سطر لوحده بخط متوسط (أكبر من سطور البيانات) جوه ورقة البيانات
   final l3 = pageLabel == null ? null : _tp(_isoLtr(pageLabel), fs * 1.5, TextDirection.ltr);
@@ -1655,6 +1860,374 @@ Future<Uint8List> composeBatch(String path, Session s) async {
 /// صورة الإيصال النهائية للمشاركة: نفس صفحة الـ PDF (شريط أبيض فيه الورقة فوق الإيصال).
 /// من غير ورقة (إخفاء الورقة) بترجع الصورة زي ما هي.
 /// تركيب وش وضهر البطاقة على ورقة واحدة بيضا (فوق بعض بالطول، بنفس العرض).
+/// بيركّب صور الباتشات جنب بعض في صورة واحدة (نفس الطول، فاصل أبيض، شريط أبيض تحت للورقة).
+/// بيرجّع مسار الصورة المجمّعة (JPEG بجودة الباتش) + التخطيط (مكان الورقة).
+/// لو الرامات مكفتش بيصغّر ويحاول تاني (12 ← 6 ← 3 ميجابكسل، والوضع الخفيف 6 ← 3 ← 1.5) بدل ما التطبيق يقع.
+/// RGBA → BMP 24 بت (من غير شفافية) علشان FlutterImageCompress يضغطه JPEG. بيشتغل في Isolate.
+Uint8List _rgbaToBmp(Map<String, dynamic> a) {
+  final px = a['px'] as Uint8List;
+  final w = a['w'] as int, h = a['h'] as int;
+  final rowBytes = ((w * 3 + 3) ~/ 4) * 4;
+  final dataSize = rowBytes * h;
+  final bmp = Uint8List(54 + dataSize);
+  final hd = ByteData.view(bmp.buffer);
+  bmp[0] = 0x42;
+  bmp[1] = 0x4D;
+  hd.setUint32(2, 54 + dataSize, Endian.little);
+  hd.setUint32(10, 54, Endian.little);
+  hd.setUint32(14, 40, Endian.little);
+  hd.setInt32(18, w, Endian.little);
+  hd.setInt32(22, h, Endian.little);
+  hd.setUint16(26, 1, Endian.little);
+  hd.setUint16(28, 24, Endian.little);
+  hd.setUint32(34, dataSize, Endian.little);
+  for (var y = 0; y < h; y++) {
+    var o = 54 + (h - 1 - y) * rowBytes;
+    var j = y * w * 4;
+    for (var x = 0; x < w; x++, j += 4) {
+      bmp[o++] = px[j + 2];
+      bmp[o++] = px[j + 1];
+      bmp[o++] = px[j];
+    }
+  }
+  return bmp;
+}
+
+/// عدد الصفوف البيضا الفاضية تحت الورقة في صورة باتش (RGBA صغيرة). بنقف عند أول صف فيه كتابة/ألوان.
+/// صف «فاضي» = تقريباً كله أبيض (أقل من 0.6% بكسلات غامقة). أقصى حاجة 35% من الطول، وبنسيب هامش صغير.
+int batchWhiteBottomRows(Uint8List px, int w, int h) {
+  if (w <= 0 || h <= 0 || px.length < w * h * 4) return 0;
+  final maxDark = math.max(1, (w * 0.006).round());
+  var rows = 0;
+  for (var y = h - 1; y >= 0; y--) {
+    var dark = 0;
+    var o = y * w * 4;
+    for (var x = 0; x < w; x++, o += 4) {
+      final m = math.min(px[o], math.min(px[o + 1], px[o + 2]));
+      if (m < 190) dark++;
+    }
+    if (dark > maxDark) break;
+    rows++;
+  }
+  final keepMargin = (h * 0.015).ceil();
+  rows = math.max(0, rows - keepMargin);
+  return math.min(rows, (h * 0.35).floor());
+}
+
+/// نسبة الطول اللي بنحتفظ بيها من كل صورة باتش (من فوق) بعد شيل الأبيض الفاضي تحت الورقة.
+Future<double> _batchKeepFrac(String path) async {
+  try {
+    final bytes = await File(path).readAsBytes();
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: 160);
+    final fr = await codec.getNextFrame();
+    codec.dispose();
+    final im = fr.image;
+    try {
+      final bd = await im.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bd == null) return 1;
+      final cut = batchWhiteBottomRows(_bytesOf(bd), im.width, im.height);
+      if (im.height <= 0) return 1;
+      return ((im.height - cut) / im.height).clamp(0.65, 1.0).toDouble();
+    } finally {
+      im.dispose();
+    }
+  } catch (e) {
+    AppLog.i('batch keepFrac failed: $e');
+    return 1;
+  }
+}
+
+Future<(String, BatchMergeLayout)> buildBatchComposite(List<String> parts, {double tagRatio = 0}) async {
+  final sizes = <(int, int)>[];
+  final keep = <double>[];
+  for (final f in parts) {
+    final s = await imageSize(await File(f).readAsBytes());
+    // الأبيض الفاضي تحت الورقة بيتشال من الصورة المجمّعة بس (صورة الباتش نفسها مش بتتغير)،
+    // علشان الورقة (البيانات) تقعد تحت الباتشات على طول من غير مساحة فاضية كبيرة.
+    final k = await _batchKeepFrac(f);
+    keep.add(k);
+    sizes.add((s.w, math.max(1, (s.h * k).round())));
+  }
+  Object? last;
+  final lite = await Store.perfMode() == PerfMode.lite; // الموبايلات الضعيفة: من الأول أصغر
+  for (final cap in lite ? const [6000000, 3000000, 1500000] : const [12000000, 6000000, 3000000]) {
+    final l = batchMergeLayout(sizes, tagRatio: tagRatio, maxPixels: cap);
+    try {
+      // التركيب على المعالج (CPU) مش كارت الشاشة: كارت الشاشة في موبايلات كتير بيطلّع الصورة الكبيرة مشوشة
+      final canvas = Uint8List(l.w * l.h * 4)..fillRange(0, l.w * l.h * 4, 255);
+      for (var i = 0; i < parts.length; i++) {
+        final t = l.tiles[i];
+        final fullH = math.max(t.h, (t.h / keep[i]).round()); // الصورة كاملة، وبننسخ الجزء اللي فوق بس
+        final codec = await ui.instantiateImageCodec(await File(parts[i]).readAsBytes(), targetWidth: t.w, targetHeight: fullH);
+        final fr = await codec.getNextFrame();
+        codec.dispose();
+        final im = fr.image;
+        try {
+          final bd = await im.toByteData(format: ui.ImageByteFormat.rawRgba);
+          if (bd == null) throw Exception('تعذر دمج الباتشات');
+          final px = _bytesOf(bd);
+          final iw = im.width, ih = math.min(math.min(im.height, t.h), l.h - t.y);
+          final cw = math.min(iw, l.w - t.x);
+          for (var y = 0; y < ih; y++) {
+            canvas.setRange(((t.y + y) * l.w + t.x) * 4, ((t.y + y) * l.w + t.x + cw) * 4, px, y * iw * 4);
+          }
+        } finally {
+          im.dispose();
+        }
+      }
+      final bmp = await compute(_rgbaToBmp, {'px': canvas, 'w': l.w, 'h': l.h});
+      final jpg = await FlutterImageCompress.compressWithList(bmp,
+          minWidth: l.w,
+          minHeight: l.h,
+          quality: await Store.jpegQuality(profile: ImageQualityProfile.batch),
+          format: CompressFormat.jpeg);
+      if (!_isJpegHeader(jpg)) throw Exception('تعذر دمج الباتشات');
+      final f = File('${(await Store.dir()).path}/batch_${DateTime.now().microsecondsSinceEpoch}.jpg');
+      await f.writeAsBytes(jpg, flush: true);
+      await Store.setQualityProfile(f.path, ImageQualityProfile.batch);
+      await Store.setPosFor(f.path, TagPos(l.tagCx, l.tagCy, l.tagS));
+      AppLog.i('batch composite ${parts.length} parts ${l.w}x${l.h} ${jpg.length ~/ 1024}KB');
+      return (f.path, l);
+    } catch (e, st) {
+      last = e;
+      AppLog.e('batch.composite.$cap', e, st);
+    }
+  }
+  throw Exception(last == null ? 'تعذر دمج الباتشات' : errText(last));
+}
+
+
+// =====================================================================
+//  شيت الإيصالات ٣×٥: إضافة إيصال جوه نفس الصورة / مسح إيصال منها
+// =====================================================================
+// الصفحة صورة شيت فيها لحد ١٥ إيصال (٣ أعمدة × ٥ صفوف، زي دليل التصوير).
+// «ضيف إيصال جوه الصورة المحددة» بيحط الإيصال الجديد في أول خانة فاضية،
+// و«امسح إيصال من الصورة» بيبيّض الخانة اللي الموظف يختارها. النسخة اللي
+// قبل التعديل بتروح «ملفاتي» (الأرشيف) ومبتتمسحش.
+const kSheetCols = 3;
+const kSheetRows = 5;
+
+/// مستطيل خانة في الشيت بالبكسل. col من الشمال (0..2)، row من فوق (0..4).
+({int x, int y, int w, int h}) sheetCellRect(int w, int h, int col, int row) {
+  final x0 = (w * col / kSheetCols).round();
+  final x1 = (w * (col + 1) / kSheetCols).round();
+  final y0 = (h * row / kSheetRows).round();
+  final y1 = (h * (row + 1) / kSheetRows).round();
+  return (x: x0, y: y0, w: math.max(1, x1 - x0), h: math.max(1, y1 - y0));
+}
+
+/// نسبة البكسلات الغامقة جوه الخانة (من غير حوافها، عشان خطوط الشيت/الإيصالات
+/// اللي جنبها متتحسبش). خانة فاضية على ورقة بيضا نسبتها قريبة من صفر.
+double sheetCellDarkRatio(Uint8List rgba, int w, int h, int col, int row) {
+  if (w <= 0 || h <= 0 || rgba.length < w * h * 4) return 1;
+  final c = sheetCellRect(w, h, col, row);
+  final ix = math.max(1, (c.w * 0.12).round());
+  final iy = math.max(1, (c.h * 0.12).round());
+  final x0 = c.x + ix, x1 = c.x + c.w - ix;
+  final y0 = c.y + iy, y1 = c.y + c.h - iy;
+  if (x1 <= x0 || y1 <= y0) return 1;
+  final stepX = math.max(1, (x1 - x0) ~/ 160);
+  final stepY = math.max(1, (y1 - y0) ~/ 160);
+  var dark = 0, total = 0;
+  for (var y = y0; y < y1; y += stepY) {
+    var o = (y * w + x0) * 4;
+    for (var x = x0; x < x1; x += stepX, o += stepX * 4) {
+      total++;
+      final m = math.min(rgba[o], math.min(rgba[o + 1], rgba[o + 2]));
+      if (m < 180) dark++;
+    }
+  }
+  return total == 0 ? 1 : dark / total;
+}
+
+/// أول خانة فاضية في الشيت (صف صف من فوق، وجوّه الصف من اليمين لليسار زي
+/// ترتيب القراية العربي). null = الشيت مليان ١٥ إيصال.
+({int col, int row})? sheetFirstEmptyCell(Uint8List rgba, int w, int h) {
+  for (var row = 0; row < kSheetRows; row++) {
+    for (var col = kSheetCols - 1; col >= 0; col--) {
+      if (sheetCellDarkRatio(rgba, w, h, col, row) < 0.003) {
+        return (col: col, row: row);
+      }
+    }
+  }
+  return null;
+}
+
+Future<({Uint8List rgba, int w, int h})> _sheetRgba(String path) async {
+  final img = await decodeImageCapped(await File(path).readAsBytes());
+  try {
+    final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (bd == null) throw Exception('تعذر قراءة الصورة');
+    return (rgba: Uint8List.fromList(_bytesOf(bd)), w: img.width, h: img.height);
+  } finally {
+    img.dispose();
+  }
+}
+
+Future<String> _writeSheetJpeg(Uint8List rgba, int w, int h,
+    {String? outPath, String prefix = 'r_'}) async {
+  final bmp = await compute(_rgbaToBmp, {'px': rgba, 'w': w, 'h': h});
+  final jpg = await FlutterImageCompress.compressWithList(bmp,
+      minWidth: w, minHeight: h, quality: 95, format: CompressFormat.jpeg);
+  if (!_isJpegHeader(jpg)) throw Exception('تعذر حفظ الصورة بعد التعديل');
+  final out = outPath ??
+      '${(await Store.dir()).path}/$prefix${DateTime.now().microsecondsSinceEpoch}.jpg';
+  await File(out).writeAsBytes(jpg, flush: true);
+  await Store.setQualityProfile(out, ImageQualityProfile.receipts);
+  await FileImage(File(out)).evict();
+  return out;
+}
+
+void _sheetFillCell(Uint8List rgba, int w, int h, int col, int row) {
+  final c = sheetCellRect(w, h, col, row);
+  for (var y = c.y; y < c.y + c.h && y < h; y++) {
+    var o = (y * w + c.x) * 4;
+    for (var x = 0; x < c.w && c.x + x < w; x++, o += 4) {
+      rgba[o] = 255;
+      rgba[o + 1] = 255;
+      rgba[o + 2] = 255;
+      rgba[o + 3] = 255;
+    }
+  }
+}
+
+/// بيحط صورة إيصال في أول خانة فاضية من صورة الشيت ويرجّع مسار الصورة الجديدة.
+/// null = مفيش خانة فاضية (الشيت مليان). الصورة الأصلية مبتتلمسش.
+Future<String?> addReceiptIntoSheetImage(String pagePath, String receiptPath,
+    {String? outPath, String prefix = 'r_'}) async {
+  Store.working++;
+  try {
+    final page = await _sheetRgba(pagePath);
+    final cell = sheetFirstEmptyCell(page.rgba, page.w, page.h);
+    if (cell == null) return null;
+    final c = sheetCellRect(page.w, page.h, cell.col, cell.row);
+    final padX = math.max(2, (c.w * 0.03).round());
+    final padY = math.max(2, (c.h * 0.03).round());
+    final boxW = math.max(1, c.w - padX * 2);
+    final boxH = math.max(1, c.h - padY * 2);
+    // الإيصال بيتصغّر على قد الخانة بس (نفس النسبة، من غير قص) على المعالج.
+    final rBytes = await File(receiptPath).readAsBytes();
+    final rSize = await imageSize(rBytes);
+    if (rSize.w <= 0 || rSize.h <= 0) throw Exception('صورة الإيصال مش مقروءة');
+    final scale = math.min(boxW / rSize.w, boxH / rSize.h);
+    final tw = math.max(1, (rSize.w * scale).round());
+    final th = math.max(1, (rSize.h * scale).round());
+    final codec = await ui.instantiateImageCodec(rBytes, targetWidth: tw, targetHeight: th);
+    final fr = await codec.getNextFrame();
+    codec.dispose();
+    final rim = fr.image;
+    try {
+      final bd = await rim.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bd == null) throw Exception('تعذر قراءة صورة الإيصال');
+      final px = _bytesOf(bd);
+      _sheetFillCell(page.rgba, page.w, page.h, cell.col, cell.row);
+      final ox = c.x + (c.w - rim.width) ~/ 2;
+      final oy = c.y + (c.h - rim.height) ~/ 2;
+      for (var y = 0; y < rim.height; y++) {
+        final dy = oy + y;
+        if (dy < 0 || dy >= page.h) continue;
+        final cw = math.min(rim.width, page.w - ox);
+        if (cw <= 0) continue;
+        page.rgba.setRange((dy * page.w + ox) * 4, (dy * page.w + ox + cw) * 4, px,
+            y * rim.width * 4);
+      }
+    } finally {
+      rim.dispose();
+    }
+    final out = await _writeSheetJpeg(page.rgba, page.w, page.h, outPath: outPath, prefix: prefix);
+    AppLog.i('sheet add cell ${cell.col},${cell.row} ${page.w}x${page.h}');
+    return out;
+  } finally {
+    Store.working--;
+  }
+}
+
+
+/// بيحط الإيصال في المكان والحجم اللي الموظف اختارهم بالسحب (cx/cy مركز
+/// الإيصال وw عرضه، كلها نسب من الصفحة النهائية). لو [expanded] الصفحة
+/// بتكبر على جنب (عمود جديد على الشمال) والإيصال بييجي فيه، والصفحة
+/// الأصلية بتتزاح يمين زي ما هي من غير ما تتقص ولا تصغر.
+Future<String> addReceiptAtPlacement(String pagePath, String receiptPath,
+    {required double cx,
+    required double cy,
+    required double w,
+    required bool expanded,
+    String? outPath,
+    String prefix = 'r_'}) async {
+  Store.working++;
+  try {
+    final page = await _sheetRgba(pagePath);
+    final finalW = expanded ? (page.w * 4 / 3).round() : page.w;
+    final canvas = Uint8List(finalW * page.h * 4)
+      ..fillRange(0, finalW * page.h * 4, 255);
+    final xOff = finalW - page.w;
+    for (var y = 0; y < page.h; y++) {
+      canvas.setRange((y * finalW + xOff) * 4, (y * finalW + xOff + page.w) * 4,
+          page.rgba, y * page.w * 4);
+    }
+    final rBytes = await File(receiptPath).readAsBytes();
+    final rSize = await imageSize(rBytes);
+    if (rSize.w <= 0 || rSize.h <= 0) throw Exception('صورة الإيصال مش مقروءة');
+    final tw = math.max(1, (w.clamp(0.03, 1.0) * finalW).round());
+    final th = math.max(1, (tw * rSize.h / rSize.w).round());
+    final codec =
+        await ui.instantiateImageCodec(rBytes, targetWidth: tw, targetHeight: th);
+    final fr = await codec.getNextFrame();
+    codec.dispose();
+    final rim = fr.image;
+    try {
+      final bd = await rim.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bd == null) throw Exception('تعذر قراءة صورة الإيصال');
+      final px = _bytesOf(bd);
+      final ox = (cx.clamp(0.0, 1.0) * finalW - rim.width / 2).round();
+      final oy = (cy.clamp(0.0, 1.0) * page.h - rim.height / 2).round();
+      // أبيض تحت الإيصال الأول عشان ميبانش اللي تحته من حوافه
+      for (var y = math.max<int>(0, oy); y < math.min<int>(page.h, oy + rim.height); y++) {
+        var o = (y * finalW + math.max<int>(0, ox)) * 4;
+        for (var x = math.max<int>(0, ox); x < math.min<int>(finalW, ox + rim.width); x++, o += 4) {
+          canvas[o] = 255;
+          canvas[o + 1] = 255;
+          canvas[o + 2] = 255;
+          canvas[o + 3] = 255;
+        }
+      }
+      for (var y = 0; y < rim.height; y++) {
+        final dy = oy + y;
+        if (dy < 0 || dy >= page.h) continue;
+        final sx = ox < 0 ? -ox : 0;
+        final dx = math.max<int>(0, ox);
+        final cw = math.min<int>(rim.width - sx, finalW - dx);
+        if (cw <= 0) continue;
+        canvas.setRange((dy * finalW + dx) * 4, (dy * finalW + dx + cw) * 4, px,
+            (y * rim.width + sx) * 4);
+      }
+    } finally {
+      rim.dispose();
+    }
+    final out = await _writeSheetJpeg(canvas, finalW, page.h, outPath: outPath, prefix: prefix);
+    AppLog.i('sheet place cx=$cx cy=$cy w=$w expanded=$expanded ${finalW}x${page.h}');
+    return out;
+  } finally {
+    Store.working--;
+  }
+}
+
+/// بيمسح إيصال من خانة في الشيت (بيبيّض الخانة) ويرجّع مسار الصورة الجديدة.
+/// الصورة الأصلية مبتتلمسش.
+Future<String> clearSheetCell(String pagePath, int col, int row,
+    {String? outPath, String prefix = 'r_'}) async {
+  Store.working++;
+  try {
+    final page = await _sheetRgba(pagePath);
+    _sheetFillCell(page.rgba, page.w, page.h, col, row);
+    final out = await _writeSheetJpeg(page.rgba, page.w, page.h, outPath: outPath, prefix: prefix);
+    AppLog.i('sheet clear cell $col,$row ${page.w}x${page.h}');
+    return out;
+  } finally {
+    Store.working--;
+  }
+}
+
 Future<Uint8List> composeIdCard(String frontPath, String backPath) async {
   final f = await decodeImageCapped(await File(frontPath).readAsBytes());
   final b = await decodeImageCapped(await File(backPath).readAsBytes());
@@ -1916,6 +2489,186 @@ Future<String> waShareCopy(String path, {required bool enhance, bool fullRes = f
   }
 }
 
+// ───── شريط صورة السيستم (A2R SYS) ─────
+// كود الوحدة بالإنجليزي بالترمنل (نفس جدول الكونسول v96 و POS2). بيتكتب في شريط أبيض تحت صورة السيستم
+// علشان POS2 يعرف الماكينة من غير ما يعتمد على قراءة رقم الترمنل من صورة الشاشة (رقم واحد غلط = ماكينة تانية).
+const Map<String, String> kUnitCodeByTid = {
+  '50335710': 'ABIS-1',
+  '50335993': 'ABIS-2',
+  '50335987': 'ABIS-3',
+  '50325716': 'BORG-1',
+  '50335998': 'BORG-2',
+  '50335994': 'BORG-3',
+  '50335711': 'BORG-4',
+  '50382298': 'MONTAZA-1',
+  '50382315': 'MONTAZA-2',
+  '50383712': 'MONTAZA-3',
+  '50382306': 'MOHARRAM-1',
+  '50382316': 'MOHARRAM-2',
+  '50382308': 'AGAMY-1',
+  '50383706': 'AGAMY-2',
+  '50382300': 'QABBARY',
+  '50383702': 'MKAMEL',
+  '50382312': 'AMN',
+  '50383699': 'PORT',
+  '50383700': 'KHADAMAT',
+  '50325765': 'ABIS-S',
+  '50322364': 'BORG-S1',
+  '50322361': 'BORG-S2',
+  '50382150': 'MONTAZA-S',
+  '50381092': 'MOHARRAM-S',
+  '50381077': 'AGAMY-S',
+};
+
+// احتياطي لو الترمنل اتغير في data.xlsx: بالاسم بعد التوحيد (أ/ا، ة/ه، ى/ي، المسافات والأقواس)
+const Map<String, String> _kUnitCodeByName = {
+  'ابيس1': 'ABIS-1',
+  'ابيس2': 'ABIS-2',
+  'ابيس3': 'ABIS-3',
+  'برجالعرب1': 'BORG-1',
+  'برجالعرب2': 'BORG-2',
+  'برجالعرب3': 'BORG-3',
+  'برجالعرب4': 'BORG-4',
+  'المنتزه1': 'MONTAZA-1',
+  'المنتزه2': 'MONTAZA-2',
+  'المنتزه3': 'MONTAZA-3',
+  'محرمبك1': 'MOHARRAM-1',
+  'محرمبك2': 'MOHARRAM-2',
+  'العجمي1': 'AGAMY-1',
+  'العجمي2': 'AGAMY-2',
+  'القباري': 'QABBARY',
+  'مصطفيكامل': 'MKAMEL',
+  'مديريهالامن': 'AMN',
+  'ميناءالاسكندريه': 'PORT',
+  'خدماتمصر': 'KHADAMAT',
+  'مجمعخدماتمصر': 'KHADAMAT',
+  'ابيساحتياطي': 'ABIS-S',
+  'برجالعرباحتياطي1': 'BORG-S1',
+  'برجالعرباحتياطي2': 'BORG-S2',
+  'المنتزهاحتياطي': 'MONTAZA-S',
+  'محرمبكاحتياطي': 'MOHARRAM-S',
+  'العجمياحتياطي': 'AGAMY-S',
+};
+
+String _unitNameKey(String n) => n
+    .replaceAll(RegExp('[أإآ]'), 'ا')
+    .replaceAll('ة', 'ه')
+    .replaceAll('ى', 'ي')
+    .replaceAll(RegExp(r'[\s()\-_.]+'), '');
+
+String unitLatinCode(Unit u) => kUnitCodeByTid[u.tid] ?? _kUnitCodeByName[_unitNameKey(u.name)] ?? '';
+
+/// نص الشريط: A2R SYS 50383702 MKAMEL 23.11.2026
+String sysStripText(Unit u, DateTime d) {
+  final code = unitLatinCode(u);
+  final dt = '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year}';
+  return ['A2R', 'SYS', u.tid, if (code.isNotEmpty) code, dt].join(' ');
+}
+
+int _tidDigitDiff(String a, String b) {
+  if (a.length != b.length) return 99;
+  var d = 0;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) d++;
+  }
+  return d;
+}
+
+/// أرقام الترمنل (50xxxxxx) في نص صورة السيستم، متساهل مع غلطات الـ OCR (O/0 ، I/l/1 ، S/5).
+List<String> sysPhotoTids(String text) {
+  final out = <String>[];
+  final re = RegExp(r'(?<![0-9A-Za-z])([5S][0Oo][0-9OoIlS|]{6})(?![0-9A-Za-z])');
+  for (final m in re.allMatches(text)) {
+    final t = m
+        .group(1)!
+        .replaceAll(RegExp('[Oo]'), '0')
+        .replaceAll(RegExp('[Il|]'), '1')
+        .replaceAll('S', '5');
+    if (RegExp(r'^50\d{6}$').hasMatch(t) && !out.contains(t)) out.add(t);
+  }
+  return out;
+}
+
+/// تنبيه بس (عمره ما يمنع الإرسال): الترمنل المقروء من صورة السيستم مختلف عن الوحدة المختارة.
+/// لو الفرق رقم واحد بس بنعتبره غلطة قراءة (زي 50383702 تتقرا 50383700) ومش بننبّه.
+/// M2/F9: ملاحظة لما قراءة الترمنل من صورة السيستم متكملش (مهلة أو خطأ) — مش تنبيه ومبتوقفش حاجة.
+const kSysTidUnread = 'مقدرناش نقرا رقم الترمنل من صورة السيستم دلوقتي. بص عليه بعينك قبل الإرسال';
+
+String? sysTidWarning(List<String> read, Unit sel, List<Unit> units) {
+  if (read.isEmpty) return null;
+  if (read.any((t) => _tidDigitDiff(t, sel.tid) <= 1)) return null;
+  final t = read.first;
+  Unit? other;
+  for (final u in units) {
+    if (u.tid == t) other = u;
+  }
+  final what = other == null ? t : '${other.name} · $t';
+  return 'رقم الترمنل في صورة السيستم ($what) مختلف عن الوحدة المختارة (${sel.name} · ${sel.tid}). '
+      'اتأكد إنك مختار الوحدة الصح وصورت سيستم نفس الماكينة — لو كله صح كمّل عادي';
+}
+
+/// نسخة واتساب لصورة السيستم + شريط أبيض تحتها فيه A2R SYS والترمنل والكود والتاريخ.
+/// الشريط بيتضاف تحت الصورة (مش فوقها)، والصورة نفسها بنفس بكسلاتها من غير تصغير.
+/// B6: عند أي فشل الدالة بترمي خطأ، و sendBatchFile بيوقف الإرسال كله بدل ما يبعت نسخة أقل جودة
+/// (مقصود: مفيش صورة بجودة أقل تتبعت من غير ما الموظف يعرف). الملفات المحفوظة زي ما هي.
+Future<String> sysShareCopy(String path, Session s) async {
+  try {
+    final dir = (await Store.dir()).path;
+    final raw = await File(path).readAsBytes();
+    final sz = await imageSize(raw);
+    // من غير تصغير: صورة السيستم بتتبعت بمقاسها المخزّن (إلا لو فوق ٢٤ ميجا: بتتفك على ٢٤ ميجا)
+    final src = await decodeImage(raw, maxWidth: capWidthFor(sz.w, sz.h));
+    final w = src.width, h = src.height;
+    final text = sysStripText(s.unit, DateTime.now());
+    TextPainter mk(double f) => TextPainter(
+          text: TextSpan(
+            text: text,
+            style: TextStyle(
+              color: const Color(0xFF000000),
+              fontSize: f,
+              fontWeight: FontWeight.w700,
+              fontFamily: 'monospace',
+              letterSpacing: f * 0.08,
+              height: 1.0,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+    // الخط كبير على قد عرض الصورة (حوالي 92%) علشان يتقري حتى بعد ضغط واتساب العادي
+    var fs = math.max(18.0, w / 16.0);
+    var tp = mk(fs);
+    if (tp.width > w * 0.92) {
+      fs = fs * (w * 0.92) / tp.width;
+      tp = mk(fs);
+    }
+    final pad = math.max(8.0, fs * 0.5);
+    final band = (tp.height + pad * 2).ceil();
+    final oh = h + band;
+    // الشريط بس بيترسم (صغير)، والصورة الكاملة بتتركّب صف صف من غير نسخ RGBA/PNG كاملة زيادة
+    final rec = ui.PictureRecorder();
+    final c = Canvas(rec);
+    c.drawRect(Rect.fromLTWH(0, 0, w.toDouble(), band.toDouble()), Paint()..color = const Color(0xFFFFFFFF));
+    c.drawRect(Rect.fromLTWH(0, 0, w.toDouble(), math.max(1.0, fs * 0.06)),
+        Paint()..color = const Color(0xFF000000));
+    tp.paint(c, Offset((w - tp.width) / 2, pad));
+    final pic = rec.endRecording();
+    final stripImg = await pic.toImage(w, band);
+    pic.dispose();
+    final stripPng = await stripImg.toByteData(format: ui.ImageByteFormat.png);
+    stripImg.dispose();
+    if (stripPng == null) throw Exception('تعذر تجهيز صورة السيستم بالجودة الكاملة');
+    final jpg = await _composeEncode(src, Tag(_bytesOf(stripPng), w.toDouble(), band.toDouble()),
+        ow: w, oh: oh, ix: 0, iy: 0, tx: 0, ty: h, q: 100, label: 'sysCopy');
+    final f = File('$dir/wa_sys_${DateTime.now().microsecondsSinceEpoch}_${_waSeq++}.jpg');
+    await f.writeAsBytes(jpg, flush: true);
+    AppLog.i('sysCopy ${sz.w}x${sz.h} -> ${w}x$oh strip="$text" ${jpg.length ~/ 1024}KB');
+    return f.path;
+  } catch (e, st) {
+    AppLog.e('sysCopy', e, st);
+    rethrow;
+  }
+}
+
 Future<Uint8List> composeReceiptImage(String path, Session s, {String? pageLabel}) async {
   final src = await File(path).readAsBytes();
   if (await Store.noTag(path)) return src;
@@ -2053,12 +2806,13 @@ String _dayKey() {
 /// كل باتش/إيصالات قديمة بتتحفظ هنا كـ "جلسة" (نفس مفاتيح الإعدادات بتاعتها بالظبط)
 /// ومبتتمسحش غير لما الموظف يمسحها بإيده. الأحدث الأول.
 class SavedSlots {
-  static const rcKeys = <String>['draft', 'pdfPath', 'pdfTime', 'pdfImgs', 'rcSentAt', 'rcSentImgs'];
+  static const rcKeys = <String>['draft', 'pdfPath', 'pdfTime', 'pdfImgs', 'rcSentAt', 'rcSentImgs', 'pdfWho'];
   static const biKeys = <String>[
     'batchImg', 'batchSentAt', 'bi_count', 'bi_pi', 'bi_col', 'bi_total', 'systemImg',
     'bt_count', 'bt_pi', 'bt_col', 'bt_total', // الأرقام اللي الموظف كتبها للباتش ده (بتتحفظ وهو بيكتب)
+    'batchParts', 'batchPartsOrd', // صور الباتشات لوحدها لما يكون في أكتر من باتش في الصورة المجمّعة
   ];
-  static const listKeys = <String>{'draft', 'pdfImgs', 'rcSentImgs'};
+  static const listKeys = <String>{'draft', 'pdfImgs', 'rcSentImgs', 'batchParts'};
   static const intKeys = <String>{'pdfTime', 'rcSentAt', 'batchSentAt', 'savedAt'};
   static List<String> keysOf(bool batch) => batch ? biKeys : rcKeys;
 
@@ -2075,6 +2829,7 @@ class SavedSlots {
         ...strList(s['draft']),
         ...strList(s['pdfImgs']),
         ...strList(s['rcSentImgs']),
+        ...strList(s['batchParts']),
         for (final k in ['pdfPath', 'batchImg', 'systemImg'])
           if (s[k] is String) s[k] as String,
       };
@@ -2423,7 +3178,8 @@ class Store {
 
   /// [fresh] = true لما تكون صورة باتش جديدة (تصوير/معرض)، false لما تكون نتيجة تعديل نفس الباتش.
   /// الباتش الجديد بعد باتش اتبعت بيبدأ من الأول (علامة الإرسال وبيانات الباتش القديمة بتتصفّر).
-  static Future<void> setBatchImg(String path, {bool fresh = false}) async {
+  /// keepSystem (B7 «صوّر الورقة بس»): باتش جديد بس صورة السيستم الحالية بتفضل معاه.
+  static Future<void> setBatchImg(String path, {bool fresh = false, bool keepSystem = false}) async {
     final p = await _p;
     final old = p.getString('batchImg');
     if (old != null && old != path) {
@@ -2437,12 +3193,66 @@ class Store {
       }
     }
     await p.setString('batchImg', path);
+    if (fresh) await _retireParts(p, keep: path);
     if (fresh && old != path) {
       for (final k in kBatchTypedKeys) {
         await p.remove(k); // صورة باتش جديدة: الأرقام بتتقرا من جديد
       }
     }
+    // باتش جديد من الكاميرا/المعرض: صورة السيستم القديمة متتعادلش معاه
+    if (fresh && old != null && old != path && !keepSystem) await _clearSystemPhoto(p, archive: true);
     if (fresh && p.getInt('batchSentAt') != null) await _resetBatchMeta(p, archive: true);
+  }
+
+  // --- باتشات كتير في صورة واحدة ---
+  /// صور الباتشات لوحدها (بالترتيب). أقل من 2 = باتش واحد عادي.
+  static Future<List<String>> batchParts() async {
+    final l = (await _p).getStringList('batchParts') ?? [];
+    return l.where((e) => File(e).existsSync()).toList();
+  }
+
+  static Future<void> setBatchParts(List<String> l, {bool? manualOrder}) async {
+    final p = await _p;
+    if (l.length < 2) {
+      await p.remove('batchParts');
+      await p.remove('batchPartsOrd');
+      return;
+    }
+    await p.setStringList('batchParts', l);
+    if (manualOrder != null) {
+      if (manualOrder) {
+        await p.setString('batchPartsOrd', 'manual');
+      } else {
+        await p.remove('batchPartsOrd');
+      }
+    }
+  }
+
+  /// الموظف رتّب الباتشات بإيده (الترتيب التلقائي برقم الباتش بيقف).
+  static Future<bool> batchPartsManual() async => (await _p).getString('batchPartsOrd') == 'manual';
+
+  /// الصورة المجمّعة (أو صورة الباتش الوحيد اللي فاضل) بتبقى صورة الباتش الحالية.
+  /// القديمة بتتمسح بس لو مش واحدة من صور الباتشات (الصورة المجمّعة القديمة نسخة متحسبة).
+  /// مبتصفّرش الأرقام اللي الموظف كتبها ولا صورة السيستم.
+  static Future<void> setBatchComposite(String path) async {
+    final p = await _p;
+    final old = p.getString('batchImg');
+    final parts = p.getStringList('batchParts') ?? [];
+    await p.setString('batchImg', path);
+    if (old != null && old != path && !parts.contains(old)) {
+      final arch = p.getStringList('archive') ?? [];
+      if (!arch.contains(old)) await del(old);
+    }
+  }
+
+  /// باتش جديد/إعادة أخذ: صور الباتشات القديمة بتروح للأرشيف (المسح يدوي بس).
+  static Future<void> _retireParts(SharedPreferences p, {String? keep}) async {
+    final l = p.getStringList('batchParts') ?? [];
+    for (final f in l) {
+      if (f != keep) await _archivePath(p, f);
+    }
+    await p.remove('batchParts');
+    await p.remove('batchPartsOrd');
   }
 
   static Future<void> _resetBatchMeta(SharedPreferences p, {bool archive = false}) async {
@@ -2450,9 +3260,28 @@ class Store {
     for (final k in ['bi_count', 'bi_pi', 'bi_col', 'bi_total', ...kBatchTypedKeys]) {
       await p.remove(k);
     }
+    await _clearSystemPhoto(p, archive: archive);
+  }
+
+  /// صورة السيستم المرفقة بالباتش الحالي (بتتبعت معاه كصورة مستقلة بنفس الوصف).
+  static Future<String?> systemPhoto() async {
+    final p = await _p;
+    final s = p.getString('systemImg');
+    if (s != null && !File(s).existsSync()) {
+      await p.remove('systemImg');
+      return null;
+    }
+    return s;
   }
 
   static Future<void> archivePath(String path) async => _archivePath(await _p, path);
+
+  static Future<void> setSystemPhoto(String path) async {
+    final p = await _p;
+    final old = p.getString('systemImg');
+    if (old != null && old != path) await _archivePath(p, old); // cam: القديمة للأرشيف مش بتتمسح
+    await p.setString('systemImg', path);
+  }
 
   /// cam: بينقل ملف للأرشيف من غير ما يمسحه (المسح يدوي بس من شاشة الأرشيف).
   static Future<void> _archivePath(SharedPreferences p, String path) async {
@@ -2462,11 +3291,24 @@ class Store {
     await p.setStringList('archive', arch);
   }
 
-  /// cam: إعادة أخذ للباتش: الصورة بتروح للأرشيف مش بتتمسح.
+  static Future<void> _clearSystemPhoto(SharedPreferences p, {bool archive = false}) async {
+    final old = p.getString('systemImg');
+    if (old != null) {
+      if (archive) {
+        await _archivePath(p, old);
+      } else {
+        await del(old);
+      }
+    }
+    await p.remove('systemImg');
+  }
+
+  /// cam: إعادة أخذ للباتش: الصورة والسيستم بيروحوا للأرشيف مش بيتمسحوا.
   static Future<void> retireBatchImg() async {
     final p = await _p;
     final old = p.getString('batchImg');
     if (old != null) await _archivePath(p, old);
+    await _retireParts(p);
     await p.remove('batchImg');
     await _resetBatchMeta(p, archive: true);
   }
@@ -2491,6 +3333,11 @@ class Store {
     final p = await _p;
     final old = p.getString('batchImg');
     if (old != null) await del(old);
+    for (final f in p.getStringList('batchParts') ?? const <String>[]) {
+      await del(f);
+    }
+    await p.remove('batchParts');
+    await p.remove('batchPartsOrd');
     await p.remove('batchImg');
     await _resetBatchMeta(p);
   }
@@ -2517,6 +3364,27 @@ class Store {
     final parts = cur.split('|');
     if (parts.length != 2 || parts[0] != _dayKey()) return false;
     return parts[1].split(',').contains(tid);
+  }
+
+  /// B8: آخر تنبيه ترمنل لصورة سيستم معيّنة (بيتعرض تاني قبل الإرسال). null = مفيش تنبيه.
+  static Future<void> setSysTidWarn(String path, String? w) async {
+    final p = await _p;
+    if (w == null) {
+      await p.remove('sysTidWarn');
+    } else {
+      await p.setString('sysTidWarn', jsonEncode({'p': path, 'w': w}));
+    }
+  }
+
+  static Future<String?> sysTidWarn(String path) async {
+    try {
+      final raw = (await _p).getString('sysTidWarn');
+      if (raw == null) return null;
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      return m['p'] == path ? m['w'] as String? : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// وقت إرسال الباتش (null لو لسه متبعتش).
@@ -2722,6 +3590,31 @@ class Store {
     await del(old);
   }
 
+  /// زي replaceInDraft بس الصورة القديمة بتروح «ملفاتي» (الأرشيف) بدل المسح:
+  /// إضافة/مسح إيصال جوه صورة شيت، والنسخة اللي قبل التعديل تفضل موجودة.
+  static Future<void> replaceInDraftArchiving(String old, String neu) =>
+      _draftLocked(() async {
+        final l = await draft();
+        final i = l.indexOf(old);
+        if (i < 0) {
+          l.add(neu);
+        } else {
+          l[i] = neu;
+        }
+        final p = await _p;
+        await p.setStringList('draft', l);
+        if (await noTag(old)) await setNoTag(neu, true);
+        if (await enhanced(old)) await setEnhanced(neu, true);
+        final profile = await qualityProfile(old);
+        if (profile != null) await setQualityProfile(neu, profile);
+        final sent = p.getStringList('rcSentImgs');
+        if (sent != null && sent.contains(old)) {
+          await p.setStringList('rcSentImgs', [for (final x in sent) x == old ? neu : x]);
+        }
+        if ((p.getStringList('pdfImgs') ?? []).contains(old)) await clearPdf();
+        await archivePath(old); // القديمة في «ملفاتي»، المسح يدوي بس
+      });
+
   // --- ملف الـ PDF (يفضل 24 ساعة) ---
   static Future<({File file, DateTime time})?> pdf() async {
     final p = await _p;
@@ -2737,13 +3630,57 @@ class Store {
     return (file: File(path), time: time);
   }
 
-  static Future<void> setPdf(File f, List<String> imgs) async {
+  static Future<void> setPdf(File f, List<String> imgs, [String? who]) async {
     final p = await _p;
     final old = p.getString('pdfPath');
     if (old != null && old != f.path) await _archiveSentPdf(p, old); // cam: أي PDF بيتبدّل بيتحفظ
     await p.setString('pdfPath', f.path);
     await p.setInt('pdfTime', DateTime.now().millisecondsSinceEpoch);
     await p.setStringList('pdfImgs', imgs);
+    if (who != null) {
+      await p.setString('pdfWho', who);
+    } else {
+      await p.remove('pdfWho');
+    }
+  }
+
+  /// تغيير الحساب: لو PDF الإيصالات اتعمل النهارده ولسه ماتبعتش، وبيانات الحساب اتغيّرت
+  /// (الاسم/الوحدة/المبنى) ← يتعمل تاني بالبيانات الجديدة على الورقة. القديم (الغلط) بيتمسح.
+  /// اللي اتبعت أو من يوم تاني بيفضل زي ما هو.
+  static bool _pdfRefreshing = false;
+  static Future<bool> refreshPdfForAccount(Session s) async {
+    if (_pdfRefreshing) return false;
+    _pdfRefreshing = true;
+    try {
+      final p = await _p;
+      final path = p.getString('pdfPath');
+      final t = p.getInt('pdfTime');
+      if (path == null || t == null || !File(path).existsSync()) return false;
+      if (p.getInt('rcSentAt') != null) return false; // اتبعت
+      final made = DateTime.fromMillisecondsSinceEpoch(t);
+      final n = DateTime.now();
+      if (made.year != n.year || made.month != n.month || made.day != n.day) return false;
+      final who = p.getString('pdfWho');
+      if (who == null) {
+        // PDF من النسخة القديمة: نعتبره بالحساب الحالي
+        await p.setString('pdfWho', s.who);
+        return false;
+      }
+      if (who == s.who) return false;
+      final imgs = (p.getStringList('pdfImgs') ?? []).where((e) => File(e).existsSync()).toList();
+      if (imgs.isEmpty) return false;
+      final f = await buildReceiptsPdf(s, imgs);
+      await p.remove('pdfPath'); // الغلط مبيتحفظش في «ملفاتي»
+      await setPdf(f, imgs, s.who);
+      if (path != f.path) await del(path);
+      AppLog.i('pdf rebuilt after account change');
+      return true;
+    } catch (e, st) {
+      AppLog.e('refreshPdfForAccount', e, st);
+      return false;
+    } finally {
+      _pdfRefreshing = false;
+    }
   }
 
   static Future<void> clearPdf() async {
@@ -2753,6 +3690,7 @@ class Store {
     await p.remove('pdfPath');
     await p.remove('pdfTime');
     await p.remove('pdfImgs');
+    await p.remove('pdfWho');
   }
 
   /// بعد إرسال الإيصالات: الصور والـ PDF بيفضلوا ١٢ ساعة (قابلين للتعديل وإعادة الإرسال).
@@ -2852,7 +3790,8 @@ class Store {
               time: DateTime.now(),
               kind: kind,
               name: s.name,
-              unit: s.unitName,
+              unit: s.unit.name,
+              building: s.building,
               detail: detail));
       if (l.length > _logMax) l.removeRange(_logMax, l.length);
       await (await _p).setString('sendLog', jsonEncode([for (final e in l) e.toJson()]));
@@ -3052,6 +3991,8 @@ class Store {
       ...await pdfImgs(),
       ...(p.getStringList('rcSentImgs') ?? []),
       if (p.getString('batchImg') != null) p.getString('batchImg')!,
+      ...(p.getStringList('batchParts') ?? const <String>[]),
+      if (p.getString('systemImg') != null) p.getString('systemImg')!,
       if (p.getString('pdfPath') != null) p.getString('pdfPath')!,
       for (final s in [...l, ...await saved(!batch)]) ...SavedSlots.files(s),
     };
@@ -3092,10 +4033,13 @@ class Store {
     final keep = <String>{...await draft(), ...await pdfImgs(), ...await archive()};
     final bi = await batchImg();
     if (bi != null) keep.add(bi);
-    // cam: صفحات السكانر متتمسحش في التنضيف التلقائي
+    keep.addAll(await batchParts()); // صور الباتشات لوحدها (الصورة المجمّعة متكوّنة منها)
+    // cam: صفحات السكانر وصورة السيستم متتمسحش في التنضيف التلقائي
     final pp = await _p;
     keep.addAll(pp.getStringList('scanPages') ?? []);
     keep.addAll(await ScanDocs.files()); // مستندات السكانر (مسح يدوي بس)
+    final sysI = pp.getString('systemImg');
+    if (sysI != null) keep.add(sysI);
     final pdfPath = (await pdf())?.file.path;
     if (pdfPath != null) keep.add(pdfPath);
     keep.addAll((await _p).getStringList('rcSentImgs') ?? []);
@@ -3940,6 +4884,8 @@ class BatchOcr {
   final bool isSummaryReport; // هل مكتوب عليها SUMMARY REPORT (سمري مش إغلاق باتش)
   final bool isBatchClosed; // هل مكتوب عليها BATCH CLOSED SUCCESSFULLY
   final bool hasText; // هل الـ OCR قرأ نص من الورقة
+  final List<String> sheetCounts, sheetTotals; // عدد/إجمالي كل ورقة لما يكون في أكتر من ورقة في الصورة
+  final List<String> batchNos; // أرقام الباتش المقروءة (BATCH NO)
   const BatchOcr(
     this.count,
     this.total, {
@@ -3953,6 +4899,9 @@ class BatchOcr {
     this.isSummaryReport = false,
     this.isBatchClosed = false,
     this.hasText = false,
+    this.sheetCounts = const [],
+    this.sheetTotals = const [],
+    this.batchNos = const [],
   });
 
   BatchOcr withMeta({
@@ -3963,6 +4912,7 @@ class BatchOcr {
     bool? isSummaryReport,
     bool? isBatchClosed,
     bool? hasText,
+    List<String>? batchNos,
   }) =>
       BatchOcr(
         count,
@@ -3977,10 +4927,15 @@ class BatchOcr {
         isSummaryReport: isSummaryReport ?? this.isSummaryReport,
         isBatchClosed: isBatchClosed ?? this.isBatchClosed,
         hasText: hasText ?? this.hasText,
+        sheetCounts: sheetCounts,
+        sheetTotals: sheetTotals,
+        batchNos: batchNos ?? this.batchNos,
       );
 }
 
-final RegExp _ocrTidKw = RegExp(r'(?:terminal|tid)\s*(?:id)?\s*[:#\-]?\s*(\d{8})', caseSensitive: false);
+// (?!\d): 8 أرقام بس، عشان جزء من رقم التاجر (MERCHANT ID 12 رقم زي 001147023084) ميتحسبش ماكينة
+final RegExp _ocrTidKw = RegExp(r'(?:terminal|tid)\s*(?:id)?\s*[:#\-]?\s*(\d{8})(?!\d)', caseSensitive: false);
+final RegExp _ocrBatchNo = RegExp(r'batch\s*(?:no|n0|number|#)\.?\s*[:#\-]?\s*(\d{3,6})(?!\d)', caseSensitive: false);
 final RegExp _ocrTid50 = RegExp(r'(?<!\d)(50\d{6})(?!\d)');
 final RegExp _ocrDateIso = RegExp(r'(?<!\d)(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)');
 final RegExp _ocrDateDmy = RegExp(r'(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})(?!\d)');
@@ -3996,6 +4951,11 @@ BatchOcr _attachBatchMeta(BatchOcr base, List<String> rows) {
   }
   for (final m in _ocrTid50.allMatches(joined)) {
     tidSet.add(m.group(1)!);
+  }
+  final nos = <String>[];
+  for (final m in _ocrBatchNo.allMatches(joined)) {
+    final v = m.group(1)!.padLeft(6, '0');
+    if (!nos.contains(v)) nos.add(v);
   }
   String? rDate;
   var isToday = true;
@@ -4024,8 +4984,12 @@ BatchOcr _attachBatchMeta(BatchOcr base, List<String> rows) {
     isSummaryReport: _ocrSummaryReport.hasMatch(joined),
     isBatchClosed: _ocrBatchClosed.hasMatch(joined),
     hasText: rows.isNotEmpty,
+    batchNos: nos,
   );
 }
+
+/// نفس [_attachBatchMeta] (للاختبارات): الماكينة/التاريخ/رقم الباتش من صفوف النص.
+BatchOcr batchMetaOfRows(BatchOcr base, List<String> rows) => _attachBatchMeta(base, rows);
 
 /// تحذيرات ذكية لمطابقة ورقة الباتش: لازم يكون مكتوب عليها BATCH CLOSED SUCCESSFULLY
 /// غير كده (زي SUMMARY REPORT أو REPRINT أو أي إيصال تاني) يطلع تنبيه فوري.
@@ -4040,7 +5004,12 @@ List<String> batchOcrWarnings(BatchOcr r, Session s) {
   if (r.hasText && !r.isBatchClosed && !r.isSummaryReport) {
     w.add('لم يتم العثور على جملة "BATCH CLOSED SUCCESSFULLY" — اتأكد إن الورقة إغلاق باتش صحيح');
   }
-  // shared: التنبيهات دي بس (سمري / نسخة / مفيش باتش كلوز). مفيش تنبيه ماكينة ولا وحدة ولا تاريخ.
+  if (r.tids.isNotEmpty && !r.tids.contains(s.unit.tid)) {
+    w.add('رقم الماكينة في الصورة (${r.tids.join('، ')}) مختلف عن الوحدة المختارة (${s.unit.name} · ${s.unit.tid})');
+  }
+  if (r.receiptDate != null && !r.dateIsToday) {
+    w.add('تاريخ الباتش في الصورة (${r.receiptDate}) مختلف عن تاريخ النهارده (${s.date})');
+  }
   return w;
 }
 
@@ -4198,7 +5167,9 @@ BatchOcr sumBatchSheets(List<BatchOcr> sheets) {
   return BatchOcr('$n', (cents / 100).toStringAsFixed(2),
       parts: parts,
       missing: missing,
-      detail: parts > 1 ? 'العدد ${cs.join(' + ')} - الإجمالي ${ts.join(' + ')}' : '');
+      detail: parts > 1 ? 'العدد ${cs.join(' + ')} - الإجمالي ${ts.join(' + ')}' : '',
+      sheetCounts: parts > 1 ? cs : const [],
+      sheetTotals: parts > 1 ? ts : const []);
 }
 
 /// صفوف نص الباتش (ورقة أو أكتر فوق بعض). لو مفيش GRAND TOTALS واضح بنرجع للطريقة العامة.
@@ -4260,7 +5231,116 @@ Future<List<String>> readAllTextRows(String path) async {
   return _ocrRowsOfLines(lines);
 }
 
+// >>> OCRBOOST — قراءة تانية من نسخة مؤقتة (مكبّرة/متنضفة من الظل) لما الأولى تفوّت العدد أو الإجمالي.
+// النسخة دي للقراءة بس: بتتعمل في الكاش وبتتمسح على طول، وصورة الباتش اللي بتتبعت مبتتلمسش.
+
+/// عرض النسخة المكبّرة: الصور الصغيرة بس (أطول ضلع أقل من 1400) بتتكبّر لحد ×2 (أقصى أطول ضلع 2400).
+/// بيرجّع نفس العرض لو الصورة مش محتاجة تكبير.
+int ocrBoostWidth(int w, int h) {
+  final long = math.max(w, h);
+  if (w <= 0 || h <= 0 || long >= 1400) return w;
+  final k = math.min(2.0, 2400 / long);
+  return (w * k).round();
+}
+
+/// بتملا العدد/الإجمالي الفاضيين بس من القراءة التانية. لو الأولى مقرتش أي نص خالص بناخد التانية كلها.
+/// لو عدد الأوراق مختلف بين القراءتين منخلطش (الأرقام ممكن تكون من أوراق مختلفة).
+BatchOcr mergeOcrSecondRead(BatchOcr a, BatchOcr b) {
+  if (a.count != null && a.total != null) return a;
+  if (b.count == null && b.total == null) return a;
+  if (!a.hasText && a.count == null && a.total == null) return b;
+  if (a.parts != b.parts) return a;
+  return BatchOcr(
+    a.count ?? b.count,
+    a.total ?? b.total,
+    parts: a.parts,
+    missing: a.missing,
+    detail: a.detail,
+    tids: a.tids.isNotEmpty ? a.tids : b.tids,
+    receiptDate: a.receiptDate ?? b.receiptDate,
+    dateIsToday: a.receiptDate != null ? a.dateIsToday : b.dateIsToday,
+    isReprint: a.isReprint || b.isReprint,
+    isSummaryReport: a.isSummaryReport || b.isSummaryReport,
+    isBatchClosed: a.isBatchClosed || b.isBatchClosed,
+    hasText: a.hasText || b.hasText,
+    sheetCounts: a.sheetCounts,
+    sheetTotals: a.sheetTotals,
+    batchNos: a.batchNos.isNotEmpty ? a.batchNos : b.batchNos,
+  );
+}
+
+/// نسخة مؤقتة للقراءة بس (PNG في الكاش): تكبير للصور الصغيرة و/أو تنضيف الظل (فلتر الإيصال رمادي).
+/// null = مفيش داعي (صورة كبيرة ومن غير تنضيف) أو حصل خطأ.
+Future<String?> ocrBoostCopy(String path, {required bool clean}) async {
+  ui.Image? img, out;
+  try {
+    final bytes = await File(path).readAsBytes();
+    final sz = await imageSize(bytes);
+    final tw = ocrBoostWidth(sz.w, sz.h);
+    if (!clean && tw == sz.w) return null;
+    img = await decodeImage(bytes, maxWidth: tw == sz.w ? null : tw);
+    final w = img.width, h = img.height;
+    if (clean) {
+      final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bd == null) return null;
+      final rgba = await compute(_cleanJob, <String, dynamic>{
+        'src': _bytesOf(bd),
+        'w': w,
+        'h': h,
+        'gray': true,
+      });
+      out = await _imageFromRgba(rgba, w, h);
+    }
+    final png = await (out ?? img).toByteData(format: ui.ImageByteFormat.png);
+    if (png == null) return null;
+    final d = await getTemporaryDirectory();
+    final f = File('${d.path}/ocrboost_${DateTime.now().microsecondsSinceEpoch}.png');
+    await f.writeAsBytes(_bytesOf(png), flush: true);
+    return f.path;
+  } catch (e, st) {
+    AppLog.e('ocrBoostCopy', e, st);
+    return null;
+  } finally {
+    img?.dispose();
+    out?.dispose();
+  }
+}
+
+/// قراءة الباتش: أول قراءة زي ما هي من الصورة نفسها. لو العدد أو الإجمالي فاتوا، قراءة تانية من نسخة
+/// مؤقتة مكبّرة (لو الصورة صغيرة) وبعدين من نسخة متنضفة من الظل، في حدود ~14 ثانية علشان المهلة الكلية.
 Future<BatchOcr> readBatchInfo(String path) async {
+  final sw = Stopwatch()..start();
+  var r = await _readBatchInfoOnce(path);
+  if (r.count != null && r.total != null) return r;
+  for (final clean in const [false, true]) {
+    final left = 14000 - sw.elapsedMilliseconds;
+    if (left < 1500) break;
+    String? tmp;
+    try {
+      tmp = await ocrBoostCopy(path, clean: clean).timeout(Duration(milliseconds: left));
+      if (tmp == null) continue;
+      final left2 = 14000 - sw.elapsedMilliseconds;
+      if (left2 < 1000) break;
+      final b = await _readBatchInfoOnce(tmp).timeout(Duration(milliseconds: left2));
+      final m = mergeOcrSecondRead(r, b);
+      AppLog.i('batch ocr boost clean=$clean: ${b.count} / ${b.total} -> ${m.count} / ${m.total}');
+      r = m;
+      if (r.count != null && r.total != null) break;
+    } catch (e) {
+      AppLog.i('batch ocr boost failed: $e');
+    } finally {
+      if (tmp != null) {
+        try {
+          await File(tmp).delete();
+        } catch (_) {}
+      }
+    }
+  }
+  return r;
+}
+// <<< OCRBOOST
+
+Future<BatchOcr> _readBatchInfoOnce(String path) async {
   final lines = await _ocrLinesOf(path);
   {
     List<String> toRows(List<mlt.TextLine> ls) => _ocrRowsOfLines(ls);
@@ -4307,9 +5387,203 @@ Future<BatchOcr> readBatchInfo(String path) async {
   }
 }
 
+// >>> BATCHPARTS — باتشات كتير (كل باتش في صورة لوحده) بتتجمع في صورة واحدة
+/// مكان صورة باتش واحدة جوه الصورة المجمّعة (بالبكسل).
+class BatchTile {
+  final int x, y, w, h;
+  const BatchTile(this.x, this.y, this.w, this.h);
+}
+
+/// تخطيط الصورة المجمّعة: الباتشات جنب بعض بنفس الطول (من الشمال لليمين بالترتيب)،
+/// أكتر من 3 ← صف تاني (الصفوف متوازنة: 4 = 2+2، 5 = 3+2)، فاصل أبيض بينهم،
+/// وشريط أبيض تحت للورقة (مكانها tagCx/tagCy/tagS بنفس وحدات TagPos: نسبة من العرض).
+class BatchMergeLayout {
+  final int w, h;
+  final List<BatchTile> tiles;
+  final double tagCx, tagCy, tagS;
+  const BatchMergeLayout(this.w, this.h, this.tiles, this.tagCx, this.tagCy, this.tagS);
+}
+
+/// [sizes] = (عرض، طول) كل صورة. [tagRatio] = طول الورقة ÷ عرضها (0 = من غير شريط للورقة).
+/// الطول المشترك = أقصر صورة (من غير تكبير)، وبيصغر كله لو البكسلات عدّت [maxPixels] (حماية الرامات).
+BatchMergeLayout batchMergeLayout(List<(int, int)> sizes,
+    {double tagRatio = 0, int maxPixels = 16000000, int perRow = 3, int maxSide = 4096}) {
+  final n = sizes.length;
+  if (n == 0) return const BatchMergeLayout(1, 1, [], 0.5, 0.5, 1);
+  final rows = (n + perRow - 1) ~/ perRow;
+  final per = (n + rows - 1) ~/ rows;
+  var hh = sizes.map((e) => e.$2).reduce(math.min).toDouble();
+  if (hh < 1) hh = 1;
+  BatchMergeLayout build(double rh) {
+    final gap = math.max(8, (rh * 0.03).round());
+    final r = rh.round().clamp(1, 1 << 30).toInt();
+    final ws = [for (final s in sizes) math.max(1, (s.$1 * rh / math.max(1, s.$2)).round())];
+    final rowW = <int>[];
+    for (var k = 0; k < rows; k++) {
+      var t = gap;
+      for (var i = k * per; i < math.min(n, (k + 1) * per); i++) {
+        t += ws[i] + gap;
+      }
+      rowW.add(t);
+    }
+    final w = rowW.reduce(math.max);
+    final tiles = <BatchTile>[];
+    for (var k = 0; k < rows; k++) {
+      var x = ((w - rowW[k]) / 2).round() + gap;
+      final y = gap + k * (r + gap);
+      for (var i = k * per; i < math.min(n, (k + 1) * per); i++) {
+        tiles.add(BatchTile(x, y, ws[i], r));
+        x += ws[i] + gap;
+      }
+    }
+    final papersH = gap + rows * (r + gap);
+    var tagS = 1.0, band = 0;
+    if (tagRatio > 0) {
+      final tagW = math.min(w - 2.0 * gap, rh * 0.75);
+      tagS = (tagW / w).clamp(0.05, 1.0).toDouble();
+      band = (tagS * w * tagRatio).ceil() + gap;
+    }
+    final h = papersH + band;
+    final tagCy = tagRatio > 0 ? (papersH + (band - gap) / 2) / w : h / w;
+    return BatchMergeLayout(w, h, tiles, 0.5, tagCy, tagS);
+  }
+
+  var l = build(hh);
+  final px = l.w.toDouble() * l.h;
+  if (px > maxPixels) l = build(hh * math.sqrt(maxPixels / px) * 0.995);
+  // أقصى ضلع 4096: كروت شاشة كتير مبتقدرش تعمل صورة أكبر من كده (بتطلع الصورة بايظة/مشوشة)
+  for (var k = 0; k < 4 && math.max(l.w, l.h) > maxSide; k++) {
+    final cur = l.tiles.isEmpty ? hh : l.tiles.first.h.toDouble();
+    l = build(cur * maxSide / math.max(l.w, l.h) * 0.99);
+  }
+  return l;
+}
+
+/// نتيجة قراءة كل الباتشات مع بعض.
+class BatchMergeRead {
+  final String? count, total; // null = في باتش مش واضح (الخانات تفضل فاضية)
+  final int slips; // عدد أوراق الباتش كلها (صورة ممكن يبقى فيها أكتر من ورقة)
+  final String detail; // «العدد a + b - الإجمالي x + y»
+  final List<int> unclear; // أرقام الباتشات (1..n) اللي متقرتش كويس
+  const BatchMergeRead(this.count, this.total, this.slips, this.detail, this.unclear);
+}
+
+/// بيجمع قراءة كل صورة باتش (كل صورة اتقرت لوحدها بنفس قراءة الباتش العادية، فلو فيها
+/// كذا ورقة اتقسمت واتجمعت جوه). كله أو مفيش: أي صورة مش واضحة ← العدد والإجمالي فاضيين.
+BatchMergeRead combineBatchPhotos(List<BatchOcr?> rs) {
+  final unclear = <int>[];
+  final cs = <String>[], ts = <String>[];
+  for (var i = 0; i < rs.length; i++) {
+    final r = rs[i];
+    if (r == null || r.count == null || r.total == null || r.missing > 0) {
+      unclear.add(i + 1);
+      continue;
+    }
+    if (r.sheetCounts.isNotEmpty && r.sheetCounts.length == r.sheetTotals.length) {
+      cs.addAll(r.sheetCounts);
+      ts.addAll(r.sheetTotals);
+    } else {
+      cs.add(r.count!);
+      ts.add(r.total!);
+    }
+  }
+  final detail = cs.isEmpty ? '' : 'العدد ${cs.join(' + ')} - الإجمالي ${ts.join(' + ')}';
+  if (unclear.isNotEmpty || cs.isEmpty) {
+    return BatchMergeRead(null, null, cs.length, detail, unclear.isEmpty ? [for (var i = 0; i < rs.length; i++) i + 1] : unclear);
+  }
+  var n = 0, cents = 0;
+  for (var i = 0; i < cs.length; i++) {
+    n += int.parse(cs[i]);
+    cents += (double.parse(ts[i]) * 100).round();
+  }
+  return BatchMergeRead('$n', (cents / 100).toStringAsFixed(2), cs.length, detail, const []);
+}
+
+/// ملاحظة الشاشة لما يكون في أكتر من صورة باتش (نفس صياغة قراءة كذا ورقة في صورة واحدة).
+String batchMergeNote(BatchMergeRead m) {
+  if (m.unclear.isNotEmpty) {
+    return 'الباتش رقم ${m.unclear.join('، ')} مش واضح في الصورة — اكتب الأرقام بإيدك وراجعهم من الصورة';
+  }
+  return 'اتقرا ${m.slips} أوراق باتش في الصورة واتجمعوا (${m.detail}). راجع القيم قبل الإرسال';
+}
+
+/// تنبيهات بين الباتشات وبعض (تنبيه بس، مبيمنعش الإرسال):
+/// نفس رقم الباتش متصور مرتين، ماكينات مختلفة، تواريخ مختلفة.
+List<String> batchMergeWarnings(List<BatchOcr?> rs) {
+  final w = <String>[];
+  final seen = <String, List<int>>{};
+  for (var i = 0; i < rs.length; i++) {
+    final r = rs[i];
+    if (r == null) continue;
+    for (final no in r.batchNos) {
+      seen.putIfAbsent(no, () => []).add(i + 1);
+    }
+  }
+  seen.forEach((no, at) {
+    if (at.length > 1) w.add('نفس الباتش (رقم $no) متصور مرتين: باتش ${at.join(' و ')}');
+  });
+  final tidSets = <int, Set<String>>{};
+  for (var i = 0; i < rs.length; i++) {
+    final t = {for (final x in rs[i]?.tids ?? const <String>[]) if (x.startsWith('50')) x};
+    if (t.isNotEmpty) tidSets[i + 1] = t;
+  }
+  var diffTid = false;
+  final ks = tidSets.keys.toList();
+  for (var a = 0; a < ks.length && !diffTid; a++) {
+    for (var b = a + 1; b < ks.length; b++) {
+      if (tidSets[ks[a]]!.intersection(tidSets[ks[b]]!).isEmpty) {
+        diffTid = true;
+        break;
+      }
+    }
+  }
+  if (diffTid) {
+    w.add('الباتشات من ماكينات مختلفة (${[for (final k in ks) 'باتش $k: ${tidSets[k]!.join('/')}'].join('، ')})');
+  }
+  final dates = <int, String>{
+    for (var i = 0; i < rs.length; i++)
+      if (rs[i]?.receiptDate != null) i + 1: rs[i]!.receiptDate!,
+  };
+  if (dates.values.toSet().length > 1) {
+    w.add('تواريخ الباتشات مختلفة (${[for (final e in dates.entries) 'باتش ${e.key}: ${e.value}'].join('، ')})');
+  }
+  return w;
+}
+
+/// ترتيب تلقائي برقم الباتش (أصغر رقم الأول). null = مش كل الباتشات رقمها اتقرا (نسيب الترتيب).
+List<int>? batchMergeOrder(List<BatchOcr?> rs) {
+  final keys = <int>[];
+  for (final r in rs) {
+    final nos = r?.batchNos ?? const <String>[];
+    if (nos.isEmpty) return null;
+    keys.add(nos.map(int.parse).reduce(math.min));
+  }
+  final idx = [for (var i = 0; i < rs.length; i++) i];
+  idx.sort((a, b) {
+    final c = keys[a].compareTo(keys[b]);
+    return c != 0 ? c : a.compareTo(b);
+  });
+  return idx;
+}
+
+/// تحذيرات كل صورة باتش (نفس تحذيرات الباتش العادي) متجمّعة: نفس الرسالة لكذا باتش بتظهر مرة واحدة.
+List<String> groupPartWarnings(List<List<String>> per) {
+  final order = <String>[];
+  final at = <String, List<int>>{};
+  for (var i = 0; i < per.length; i++) {
+    for (final m in per[i]) {
+      if (!at.containsKey(m)) order.add(m);
+      at.putIfAbsent(m, () => []).add(i + 1);
+    }
+  }
+  return [for (final m in order) 'باتش ${at[m]!.join('، ')}: $m'];
+}
+// <<< BATCHPARTS
+
 String batchCaption(Session s, BatchInfo i) => [
       'الاسم: ${s.name}',
-      'الوحده : ${s.unitName}',
+      'الوحده : ${s.unit.name}',
+      if (s.building != null) 'اسم المبني : ${s.building}',
       'عدد المعاملات : ${i.count}',
       'عدد القروش الفاصله: ${i.piasters}',
       'عدد المعاملات المجمعه : ${i.collected}',
@@ -4457,11 +5731,80 @@ class _BatchInfoSheetState extends State<_BatchInfoSheet> {
   bool reading = true, d1 = false, d4 = false;
   String? note;
   List<String> alerts = const [];
+  String? sysImg; // صورة السيستم المرفقة بالباتش (إجباري قبل الإرسال)
+  bool sysBusy = false;
+  String? sysWarn; // تنبيه بس: الترمنل في صورة السيستم مختلف عن الوحدة المختارة (مبيمنعش الإرسال)
 
   @override
   void initState() {
     super.initState();
     _restoreTyped().whenComplete(_ocr); // الأرقام المحفوظة الأول، وبعدها الـ OCR (مبيكتبش فوقها)
+    Store.systemPhoto().then((s) {
+      if (mounted && s != null) {
+        setState(() => sysImg = s);
+        _checkSysTid(s);
+      }
+    });
+  }
+
+  /// تصوير أو اختيار صورة السيستم: بتتحفظ زي ما هي من غير فلاتر ولا دمج.
+  /// الضغطة التانية على نفس الزرار بتبدّل الصورة (إعادة التصوير).
+  Future<void> _pickSystem(ImageSource src) async {
+    if (sysBusy) return;
+    setState(() => sysBusy = true);
+    try {
+      // B2: لو أندرويد قفل التطبيق في كاميرا النظام، الصورة بترجع كصورة سيستم (مش باتش جديد)
+      await markPickTarget('system');
+      final XFile? x;
+      try {
+        x = await ImagePicker().pickImage(source: src); // الأصل زي ما اتصور
+      } finally {
+        await clearPickTarget();
+      }
+      if (x == null || !mounted) return;
+      final dest =
+          '${(await Store.dir()).path}/system_${DateTime.now().microsecondsSinceEpoch}.jpg';
+      await File(x.path).copy(dest);
+      await Store.setSystemPhoto(dest);
+      if (mounted) {
+        setState(() {
+          sysImg = dest;
+          sysWarn = null;
+        });
+        _checkSysTid(dest); // في الخلفية: مبيأخرش التصوير
+      }
+    } catch (e) {
+      if (mounted) snack(context, 'حصل خطأ: ${errText(e)}');
+    } finally {
+      if (mounted) setState(() => sysBusy = false);
+    }
+  }
+
+  /// قراءة رقم الترمنل من صورة السيستم في الخلفية ومقارنته بالوحدة المختارة. تنبيه بس.
+  Future<void> _checkSysTid(String path) async {
+    try {
+      final lines = await _ocrLinesOf(path).timeout(const Duration(seconds: 20));
+      final tids = sysPhotoTids(lines.map((l) => l.text).join('\n'));
+      if (!mounted || sysImg != path) return;
+      final w = sysTidWarning(tids, widget.session.unit, AppData.units);
+      AppLog.i('sys tid read=${tids.join(',')} unit=${widget.session.unit.tid} warn=${w != null}');
+      if (w != null) HapticFeedback.vibrate();
+      unawaited(Store.setSysTidWarn(path, w)); // B8: التنبيه بيتكرر تاني قبل الإرسال
+      setState(() => sysWarn = w);
+    } catch (e) {
+      AppLog.i('sys tid ocr failed: $e');
+      // M2/F9: الفحص مخلصش (مهلة/خطأ): ملاحظة بس، مش تنبيه ومبتوقفش الإرسال
+      if (mounted && sysImg == path && sysWarn == null) {
+        setState(() => sysWarn = kSysTidUnread);
+      }
+    }
+  }
+
+  void _previewSystem() {
+    final s = sysImg;
+    if (s == null) return;
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => ZoomPage(child: Image.file(File(s)))));
   }
 
   bool _restored = false;
@@ -4544,6 +5887,9 @@ class _BatchInfoSheetState extends State<_BatchInfoSheet> {
   }
 
   Future<void> _ok() async {
+    if (sysImg == null) {
+      return setState(() => err = 'صوّر أو اختار صورة السيستم الأول');
+    }
     final count = _digits(c1.text), pi = _digits(c2.text);
     final col = _digits(c3.text), tot = _digits(c4.text);
     bool isInt(String s) => RegExp(r'^\d+$').hasMatch(s);
@@ -4652,6 +5998,47 @@ class _BatchInfoSheetState extends State<_BatchInfoSheet> {
                       const SizedBox(width: 10),
                       Expanded(child: _f(c3, 'المعاملات المجمعة', selectAll: true, onEdit: _saveSoon)),
                     ]),
+                    Row(children: [
+                      Expanded(
+                          child: OutlinedButton.icon(
+                        onPressed: sysBusy ? null : () => _pickSystem(ImageSource.camera),
+                        icon: const Icon(Icons.add_a_photo_rounded, size: 18),
+                        label: const Text('صوّر السيستم',
+                            style: TextStyle(fontSize: 12.5)),
+                      )),
+                      const SizedBox(width: 8),
+                      Expanded(
+                          child: OutlinedButton.icon(
+                        onPressed: sysBusy ? null : () => _pickSystem(ImageSource.gallery),
+                        icon: const Icon(Icons.photo_library_rounded, size: 18),
+                        label: const Text('معرض'),
+                      )),
+                      const SizedBox(width: 8),
+                      Expanded(
+                          child: OutlinedButton.icon(
+                        onPressed: sysImg == null || sysBusy ? null : _previewSystem,
+                        icon: const Icon(Icons.visibility_rounded, size: 18),
+                        label: Text(sysImg == null ? 'معاينة' : '✓ معاينة'),
+                      )),
+                    ]),
+                    if (sysWarn != null)
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(top: 8),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.withAlpha(30),
+                          border: Border.all(color: Colors.orange.withAlpha(190)),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          const Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 18),
+                          const SizedBox(width: 6),
+                          Expanded(
+                              child: Text(sysWarn!,
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+                        ]),
+                      ),
                     const SizedBox(height: 10),
                     if (err != null)
                       Padding(
@@ -4662,7 +6049,7 @@ class _BatchInfoSheetState extends State<_BatchInfoSheet> {
                       width: double.infinity,
                       height: 50,
                       child: FilledButton(
-                          onPressed: _ok,
+                          onPressed: sysImg == null ? null : _ok,
                           child: const Text('متابعة للإرسال')),
                     ),
                   ]),
@@ -4758,8 +6145,14 @@ Future<bool> preSendCheckBatch(BuildContext context, Session s, String img) asyn
     final q = await _runWithProgress<String?>(context, 'بنراجع صورة الباتش...', () => qualityWarning(img));
     if (q != null) w.add('صورة الباتش: $q');
     if (await Store.noTag(img)) w.add('ورقة البيانات (الاسم والوحدة) مخفية في صورة الباتش');
-    // shared: مفيش تنبيهات ماكينة ولا وحدة (ولا «اتبعت النهارده»). تنبيهات ورقة الباتش بس
-    // (مفيش BATCH CLOSED / نسخة REPRINT / SUMMARY) بتظهر وقت القراءة في شاشة الباتش.
+    if (await Store.batchSentToday(s.unit.tid)) {
+      w.add('الباتش بتاع الماكينة دي اتبعت النهارده قبل كده. لو بتبعت نسخة معدّلة تمام، غير كده اتأكد إنه مش مكرر');
+    }
+    final sys = await Store.systemPhoto();
+    if (sys != null) {
+      final tw = await Store.sysTidWarn(sys);
+      if (tw != null) w.add('صورة السيستم: $tw'); // B8: تنبيه بس، "كمّل" بيبعت عادي
+    }
   } catch (e, st) {
     AppLog.e('preSendCheckBatch', e, st);
   }
@@ -4775,13 +6168,13 @@ Future<bool> preSendCheckReceipts(BuildContext context, Session s, List<String> 
     final hidden = <int>[];
     await _runWithProgress<void>(context, 'بنراجع الإيصالات...', () async {
       for (var i = 0; i < imgs.length; i++) {
-        final q = await qualityWarning(imgs[i]);
+        final q = await qualityWarning(imgs[i], sheet: true);
         if (q != null) blur.putIfAbsent(q, () => []).add(i + 1);
         if (await Store.noTag(imgs[i])) hidden.add(i + 1);
         await Future<void>.delayed(Duration.zero); // عشان الدايلوج يفضل بيتحرك
       }
     });
-    blur.forEach((msg, nums) => w.add('إيصال رقم ${nums.join('، ')}: $msg'));
+    blur.forEach((msg, nums) => w.add('صفحة ${nums.join('، ')}: $msg'));
     if (hidden.isNotEmpty) {
       w.add('إيصال رقم ${hidden.join('، ')}: من غير ورقة البيانات (الاسم والوحدة)');
     }
@@ -4813,20 +6206,26 @@ Future<bool> sendBatchFile(BuildContext context, Session s, String img, {BatchIn
     Store.working--;
   }
   if (!context.mounted) return false;
-  // نسخة واتساب: الباتش بتحسين مستند بالجودة الكاملة من غير تصغير؛ لو التجهيز فشل مبنبعتش حاجة
-  // تانية بدالها، والملفات المحفوظة زي ما هي. (shared: مفيش صورة سيستم، الباتش لوحده)
+  final sys = await Store.systemPhoto();
+  // نسخ مضبوطة لواتساب: الباتش بتحسين مستند، وصورة السيستم تصغير جيد فقط (زي ما اتصورت) + شريط تحتها
+  // بالجودة الكاملة من غير تصغير؛ لو التجهيز فشل مبنبعتش حاجة تانية بدالها، والملفات المحفوظة زي ما هي
   final String outShare;
+  final String? sysShare;
   try {
     outShare = await waShareCopy(out.path, enhance: true, fullRes: true);
+    // صورة السيستم + شريط A2R SYS تحتها (الترمنل وكود الوحدة) علشان POS2 يعرف الماكينة صح
+    sysShare = sys == null ? null : await sysShareCopy(sys, s);
   } catch (e) {
     if (context.mounted) {
       snack(context, 'ما اتبعتش حاجة: تجهيز الصورة بالجودة الكاملة فشل (${errText(e)}). الملفات المحفوظة زي ما هي');
     }
     return false;
   }
-  final ok = await shareFiles(context, [outShare], text: caption);
+  // صورة السيستم الأول والباتش آخر صورة: واتساب بيحط الوصف تحت آخر صورة في الاختيار
+  final ok = await shareFiles(context, [if (sysShare != null) sysShare, outShare],
+      text: caption);
   if (ok) {
-    await Store.afterBatchSent(s.sentKey);
+    await Store.afterBatchSent(s.unit.tid);
     await Store.addLog(s, 'batch', 'عدد المعاملات ${info.count} - الإجمالي ${info.total}');
   }
   return ok;
@@ -5164,6 +6563,7 @@ Widget appLogo({double height = 36}) => Image.asset(
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  OpenedFiles.init(); // فتح صورة/PDF من بره («فتح باستخدام»/مشاركة)
   await AppLog.init();
   FlutterError.onError = (d) {
     FlutterError.presentError(d);
@@ -5173,6 +6573,7 @@ Future<void> main() async {
     AppLog.e('async', err, st);
     return true;
   };
+  await AppData.load();
   try {
     appThemeMode.value = _themeOf(await Store.themeSetting());
     appPalette.value = AppPalette.values[await Store.paletteSetting()];
@@ -5293,37 +6694,25 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _nameCtl = TextEditingController();
-  final _unitCtl = TextEditingController();
-  bool _loaded = false;
-  bool _starting = false;
+  String? name;
+  String? unitName;
+  String? building;
 
   @override
   void initState() {
     super.initState();
-    _nameCtl.addListener(_changed);
-    _unitCtl.addListener(_changed);
     _load();
   }
 
-  @override
-  void dispose() {
-    _nameCtl.dispose();
-    _unitCtl.dispose();
-    super.dispose();
-  }
-
-  void _changed() {
-    if (mounted) setState(() {});
-  }
-
-  /// الاسم والوحدة اللي اتكتبوا قبل كده بيرجعوا مكتوبين، والموظف يدوس ابدأ بس.
   Future<void> _load() async {
     final p = await SharedPreferences.getInstance();
+    String? nz(String? v) => (v == null || v.isEmpty) ? null : v;
     if (!mounted) return;
-    _nameCtl.text = p.getString('name') ?? '';
-    _unitCtl.text = p.getString('unit') ?? '';
-    setState(() => _loaded = true);
+    setState(() {
+      name = nz(p.getString('name'));
+      unitName = nz(p.getString('unit'));
+      building = nz(p.getString('building'));
+    });
     final rt = widget.resumeTarget;
     if (rt != null && _ready) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -5332,35 +6721,61 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  bool get _ready => _nameCtl.text.trim().isNotEmpty && _unitCtl.text.trim().isNotEmpty;
-
-  Session get _session => Session(_nameCtl.text.trim(), _unitCtl.text.trim());
-
   /// أندرويد قفل التطبيق وهو في الكاميرا (رامات قليلة): نرجّع الموظف لنفس الشاشة بدل شاشة الدخول.
   void _resume(String target) {
-    final s = _session;
+    final u = _unit;
+    final n = _name;
+    if (u == null || n == null) return;
+    final b = _needsBuilding ? _building : (u.buildings.length == 1 ? u.buildings.first : null);
+    final s = Session(n, u, b);
     final nav = Navigator.of(context);
-    nav.push(MaterialPageRoute(builder: (_) => MainScreen(session: s)));
     nav.push(MaterialPageRoute(
-        builder: (_) => target == 'batch'
-            ? BatchScreen(session: s)
+        settings: const RouteSettings(name: 'main'),
+        builder: (_) => MainScreen(session: s)));
+    nav.push(MaterialPageRoute(
+        builder: (_) => target == 'batch' || target == 'system'
+            ? BatchScreen(session: s) // system: صورة السيستم بترجع للباتش المفتوح (مش باتش جديد)
             : target == 'scanner'
                 ? ScanDocScreen(session: s)
                 : ReceiptsScreen(session: s)));
   }
 
-  Future<void> _save(Session s) async {
+  Future<void> _save() async {
     final p = await SharedPreferences.getInstance();
-    await p.setString('name', s.name);
-    await p.setString('unit', s.unitName);
+    await p.setString('name', name ?? '');
+    await p.setString('unit', unitName ?? '');
+    await p.setString('building', building ?? '');
   }
 
+  // قيم سليمة حتى لو البيانات اتغيرت من GitHub
+  String? get _name => AppData.names.contains(name) ? name : null;
+  Unit? get _unit {
+    for (final u in AppData.units) {
+      if (u.name == unitName) return u;
+    }
+    return null;
+  }
+
+  bool get _needsBuilding => _unit != null && _unit!.buildings.length > 1;
+  String? get _building =>
+      (_needsBuilding && _unit!.buildings.contains(building)) ? building : null;
+  bool get _ready => _name != null && _unit != null && (!_needsBuilding || _building != null);
+
+  bool _starting = false;
+
   void _start() {
-    if (_starting || !_ready) return;
+    if (_starting) return;
     _starting = true;
-    final s = _session;
-    _save(s);
-    Navigator.push(context, MaterialPageRoute(builder: (_) => MainScreen(session: s)))
+    final u = _unit!;
+    final b = _needsBuilding ? _building : (u.buildings.length == 1 ? u.buildings.first : null);
+    name = _name;
+    building = _building;
+    _save();
+    Navigator.push(
+            context,
+            MaterialPageRoute(
+                settings: const RouteSettings(name: 'main'),
+                builder: (_) => MainScreen(session: Session(name!, u, b))))
         .then((_) => _starting = false);
   }
 
@@ -5368,59 +6783,96 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-                minHeight: MediaQuery.of(context).size.height -
-                    MediaQuery.of(context).padding.vertical -
-                    48),
-            child: Column(children: [
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 24),
-                decoration: BoxDecoration(
-                  color: kBrandDark,
-                  border: Border.all(color: kAccent.withAlpha(120), width: 1.5),
-                  borderRadius: BorderRadius.circular(28),
-                ),
-                child: appLogo(height: 120),
+        child: ValueListenableBuilder<int>(
+          valueListenable: AppData.rev,
+          builder: (context, _, __) {
+            final u = _unit;
+            return SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                    minHeight: MediaQuery.of(context).size.height -
+                        MediaQuery.of(context).padding.vertical -
+                        48),
+                child: Column(children: [
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    decoration: BoxDecoration(
+                      color: kBrandDark,
+                      border: Border.all(color: kAccent.withAlpha(120), width: 1.5),
+                      borderRadius: BorderRadius.circular(28),
+                    ),
+                    child: appLogo(height: 120),
+                  ),
+                  const SizedBox(height: 32),
+                  DropdownButtonFormField<String>(
+                    value: _name,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                        labelText: 'الاسم',
+                        prefixIcon: Icon(Icons.person_rounded), border: kFieldBorder),
+                    items: AppData.names
+                        .map((n) => DropdownMenuItem(value: n, child: Text(n)))
+                        .toList(),
+                    onChanged: (v) => setState(() => name = v),
+                  ),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<String>(
+                    value: u?.name,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                        labelText: 'الوحدة',
+                        prefixIcon: Icon(Icons.location_on_rounded), border: kFieldBorder),
+                    items: AppData.units
+                        .map((x) => DropdownMenuItem(value: x.name, child: Text(x.name)))
+                        .toList(),
+                    onChanged: (v) => setState(() {
+                      unitName = v;
+                      building = null;
+                    }),
+                  ),
+                  if (_needsBuilding) ...[
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey(u!.name),
+                      value: _building,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                          labelText: 'المبنى',
+                          prefixIcon: Icon(Icons.apartment_rounded), border: kFieldBorder),
+                      items: u.buildings
+                          .map((b) => DropdownMenuItem(value: b, child: Text(b)))
+                          .toList(),
+                      onChanged: (v) => setState(() => building = v),
+                    ),
+                  ],
+                  const SizedBox(height: 32),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 56,
+                    child: FilledButton(
+                      onPressed: _ready ? _start : null,
+                      child: const Text('ابدأ', style: TextStyle(fontSize: 20)),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  ValueListenableBuilder<String>(
+                    valueListenable: AppData.status,
+                    builder: (_, st, __) => Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(
+                            child: Text('$st  •  v$kVersion',
+                                style: const TextStyle(fontSize: 12, color: Colors.grey))),
+                      ],
+                    ),
+                  ),
+                ]),
               ),
-              const SizedBox(height: 32),
-              TextField(
-                controller: _nameCtl,
-                enabled: _loaded,
-                textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(
-                    labelText: 'الاسم',
-                    prefixIcon: Icon(Icons.person_rounded),
-                    border: kFieldBorder),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _unitCtl,
-                enabled: _loaded,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) => _start(),
-                decoration: const InputDecoration(
-                    labelText: 'الوحدة',
-                    prefixIcon: Icon(Icons.location_on_rounded),
-                    border: kFieldBorder),
-              ),
-              const SizedBox(height: 32),
-              SizedBox(
-                width: double.infinity,
-                height: 56,
-                child: FilledButton(
-                  onPressed: _ready ? _start : null,
-                  child: const Text('ابدأ', style: TextStyle(fontSize: 20)),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text('v$kVersion', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-            ]),
-          ),
+            );
+          },
         ),
       ),
     );
@@ -5859,6 +7311,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ],
                 )),
                 const SizedBox(height: 16),
+                // ضغطة طويلة ثانيتين (مخفية، لأحمد بس): نسخة تجريبية متنشرتش لسه
+                RawGestureDetector(
+                  key: const ValueKey('updateBtn'),
+                  gestures: {
+                    LongPressGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+                      () => LongPressGestureRecognizer(duration: const Duration(seconds: 2)),
+                      (g) => g.onLongPress = () => AppUpdate.testerCheck(context),
+                    ),
+                  },
+                  child: OutlinedButton.icon(
+                    onPressed: () => AppUpdate.manualCheck(context),
+                    icon: const Icon(Icons.system_update_rounded),
+                    label: const Text('دوّر على تحديث'),
+                  ),
+                ),
+                const SizedBox(height: 8),
                 OutlinedButton.icon(
                   onPressed: () => AppLog.share(context),
                   icon: const Icon(Icons.bug_report_rounded),
@@ -5881,8 +7350,1319 @@ class _SettingsScreenState extends State<SettingsScreen> {
 }
 
 // =====================================================================
+//  التحديث من جوه التطبيق (آخر Release على GitHub)
+// =====================================================================
+
+/// الـ repo بتاع التطبيق نفسه: منه بنعرف آخر نسخة وننزّل الـ APK.
+const kUpdateRepo = 'a2ra2r/A2R';
+/// نسخة الشير بتتحدث من إصدارات shared-v بس، مش من Latest بتاع النسخة الأساسية.
+const kUpdateTagPrefix = 'shared-v';
+const kUpdateApkName = 'A2R-Shared.apk';
+const _kUpdateChannel = MethodChannel('a2r/update');
+
+/// رقم N من "shared-v1.N" أو "1.N" (ترقيم نسخة الشير). أي شكل تاني = null.
+int? a2rVersionNumber(String v) {
+  final m = RegExp(r'^(?:shared-)?v?1\.(\d+)$').firstMatch(v.trim());
+  return m == null ? null : int.tryParse(m.group(1)!);
+}
+
+/// true لو نسخة GitHub أحدث من المتثبتة. المقارنة على N كرقم (1.170 > 1.99).
+/// لو رقم النسخة المتثبتة مش معروف (dev) بنعتبرها أقدم بس في الفحص اليدوي.
+bool a2rIsNewer(String remote, String local, {bool unknownLocalIsOld = false}) {
+  final r = a2rVersionNumber(remote);
+  if (r == null) return false;
+  final l = a2rVersionNumber(local);
+  if (l == null) return unknownLocalIsOld;
+  return r > l;
+}
+
+class AppRelease {
+  final String tag;
+  final String? apkUrl;
+  final String pageUrl;
+  final int size;
+  const AppRelease(
+      {required this.tag, required this.apkUrl, required this.pageUrl, this.size = 0});
+}
+
+
+// ===== استكمال تحميل التحديث (updresume) =====
+// الملف بينزل في مكان ثابت وظاهر: مجلد Download لو الإذن يسمح، وإلا مجلد
+// التطبيق الخارجي (Android/data/<pkg>/files/updates) — واسم الملف فيه رقم النسخة.
+// الحالة (النسخة/الرابط/الحجم/اللي نزل/المسار) بتتحفظ في SharedPreferences
+// كل 256KB على الأقل، والاستكمال بـ HTTP Range؛ لو السيرفر تجاهل الـ Range
+// بنعيد تنزيل الملف ده بس من الأول. الخروج من التطبيق = وقف آمن، والرجوع
+// بيعرض «تثبيت» لو الملف كامل أو «استكمال التحميل X%» لو ناقص.
+class _UpdDl {
+  static const String _prefix = 'A2R';
+
+  static String fileName(String tag) =>
+      '$_prefix-${tag.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')}.apk';
+
+  static Future<({String tag, String url, int total, int got, String path, bool done})?>
+      _load() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final tag = p.getString('updDlTag') ?? '';
+      final path = p.getString('updDlPath') ?? '';
+      if (tag.isEmpty || path.isEmpty) return null;
+      return (
+        tag: tag,
+        url: p.getString('updDlUrl') ?? '',
+        total: p.getInt('updDlTotal') ?? 0,
+        got: p.getInt('updDlGot') ?? 0,
+        path: path,
+        done: p.getBool('updDlDone') ?? false,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _save(String tag, String url, int total, int got,
+      String path, bool done) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('updDlTag', tag);
+      await p.setString('updDlUrl', url);
+      await p.setInt('updDlTotal', total);
+      await p.setInt('updDlGot', got);
+      await p.setString('updDlPath', path);
+      await p.setBool('updDlDone', done);
+    } catch (_) {}
+  }
+
+  static Future<void> _clear({bool deleteFiles = true}) async {
+    final s = await _load();
+    if (deleteFiles && s != null) {
+      for (final f in [File(s.path), File('${s.path}.part')]) {
+        try {
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+      }
+    }
+    try {
+      final p = await SharedPreferences.getInstance();
+      for (final k in [
+        'updDlTag',
+        'updDlUrl',
+        'updDlTotal',
+        'updDlGot',
+        'updDlPath',
+        'updDlDone'
+      ]) {
+        await p.remove(k);
+      }
+    } catch (_) {}
+  }
+
+  /// مجلد التنزيل: Download العام لو نقدر نكتب فيه فعلاً (بنجرّب)،
+  /// وإلا مجلد التطبيق الخارجي الظاهر في مدير الملفات.
+  static Future<Directory> _dir() async {
+    try {
+      final dl = Directory('/storage/emulated/0/Download');
+      if (dl.existsSync()) {
+        final probe = File('${dl.path}/.a2r_upd_probe');
+        probe.writeAsBytesSync(const [1], flush: true);
+        probe.deleteSync();
+        return dl;
+      }
+    } catch (_) {}
+    Directory? base;
+    try {
+      base = await getExternalStorageDirectory();
+    } catch (_) {}
+    base ??= await getApplicationDocumentsDirectory();
+    final d = Directory('${base.path}/updates');
+    if (!d.existsSync()) d.createSync(recursive: true);
+    return d;
+  }
+
+  static bool _isApk(File f) {
+    try {
+      if (!f.existsSync() || f.lengthSync() < 1024 * 1024) return false;
+      final raf = f.openSync();
+      final head = raf.readSync(2);
+      raf.closeSync();
+      return head.length == 2 && head[0] == 0x50 && head[1] == 0x4B; // PK
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// حالة ملف نسخة معينة على الموبايل دلوقتي (كامل؟ نزل منه قد إيه؟).
+  static Future<({bool done, int got, int total, String? path})> status(
+      String tag, String? url, int size) async {
+    final s = await _load();
+    var total = size > 0 ? size : 0;
+    if (s != null && s.tag == tag) {
+      if (total == 0) total = s.total;
+      final f = File(s.path);
+      if (f.existsSync()) {
+        final len = f.lengthSync();
+        if ((total == 0 || len == total) && _isApk(f)) {
+          return (done: true, got: len, total: total > 0 ? total : len, path: f.path);
+        }
+      }
+      final part = File('${s.path}.part');
+      if (part.existsSync() && (url == null || s.url.isEmpty || s.url == url)) {
+        return (done: false, got: part.lengthSync(), total: total, path: s.path);
+      }
+      return (done: false, got: 0, total: total, path: s.path);
+    }
+    // مفيش حالة محفوظة للنسخة دي: يمكن الملف الكامل موجود في Download/المجلد الخارجي
+    try {
+      final d = await _dir();
+      final f = File('${d.path}/${fileName(tag)}');
+      if (f.existsSync() && (total == 0 || f.lengthSync() == total) && _isApk(f)) {
+        return (done: true, got: f.lengthSync(), total: total > 0 ? total : f.lengthSync(), path: f.path);
+      }
+      final part = File('${f.path}.part');
+      if (part.existsSync()) {
+        return (done: false, got: part.lengthSync(), total: total, path: f.path);
+      }
+    } catch (_) {}
+    return (done: false, got: 0, total: total, path: null);
+  }
+
+  /// لو المحفوظ أقدم من [tag] (في نسخة أحدث منه) نمسحه قبل عرض الجديد.
+  /// [newer] = (أ، ب) → أ أحدث من ب.
+  static Future<void> pruneOlderThan(
+      String tag, bool Function(String, String) newer) async {
+    final s = await _load();
+    if (s != null && s.tag != tag && newer(tag, s.tag)) await _clear();
+  }
+
+  /// لو المحفوظ بقى هو المتثبت (أو أقدم) نمسحه — التحديث خلص خلاص.
+  static Future<void> pruneInstalled(
+      String local, bool Function(String, String) newer) async {
+    final s = await _load();
+    if (s != null && !newer(s.tag, local)) await _clear();
+  }
+
+  /// المحفوظ على الموبايل (للعرض من غير نت لو GitHub مش واصل).
+  static Future<({String tag, String url, int total, bool done, int got})?>
+      stored() async {
+    final s = await _load();
+    if (s == null || s.url.isEmpty) return null;
+    final st = await status(s.tag, s.url, s.total);
+    if (!st.done && st.got <= 0) return null;
+    return (tag: s.tag, url: s.url, total: st.total, done: st.done, got: st.got);
+  }
+
+  /// تنزيل/استكمال. بيرجع الملف الكامل، أو file=null مع اللي نزل لحد دلوقتي
+  /// (وقف/إلغاء/فشل) والملف الناقص فاضل مكانه للاستكمال.
+  static Future<({File? file, int got, int total})> download({
+    required String tag,
+    required String url,
+    required int size,
+    required void Function(double?) onProgress,
+    required bool Function() isCancelled,
+    required void Function(HttpClient) onClient,
+  }) async {
+    final s = await _load();
+    String finalPath;
+    var total = size > 0 ? size : 0;
+    if (s != null && s.tag == tag) {
+      finalPath = s.path;
+      if (total == 0) total = s.total;
+    } else {
+      finalPath = '${(await _dir()).path}/${fileName(tag)}';
+    }
+    final out = File(finalPath);
+    final part = File('$finalPath.part');
+    // كامل من قبل؟ نرجّعه على طول من غير أي تنزيل
+    if (out.existsSync() &&
+        (total == 0 || out.lengthSync() == total) &&
+        _isApk(out)) {
+      final len = out.lengthSync();
+      await _save(tag, url, total > 0 ? total : len, len, finalPath, true);
+      onProgress(1);
+      return (file: out, got: len, total: total > 0 ? total : len);
+    }
+    var got = part.existsSync() ? part.lengthSync() : 0;
+    if (got > 0 && s != null && s.tag == tag && s.url.isNotEmpty && s.url != url) {
+      try {
+        part.deleteSync();
+      } catch (_) {}
+      got = 0; // رابط مختلف = ملف مختلف، منبدأش عليه
+    }
+    if (total > 0 && got > total) {
+      try {
+        part.deleteSync();
+      } catch (_) {}
+      got = 0;
+    }
+    await _save(tag, url, total, got, finalPath, false);
+    if (total > 0 && got == total && got > 0) {
+      if (!_isApk(part)) throw 'not apk';
+      if (out.existsSync()) out.deleteSync();
+      final f = await part.rename(finalPath);
+      await _save(tag, url, total, got, finalPath, true);
+      onProgress(1);
+      return (file: f, got: got, total: total);
+    }
+    onProgress(total > 0 ? got / total : null);
+    final hc = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20)
+      ..userAgent = 'A2R-app-updater';
+    onClient(hc);
+    try {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final rq = await hc.getUrl(Uri.parse(url));
+        if (got > 0) rq.headers.set(HttpHeaders.rangeHeader, 'bytes=$got-');
+        final rs = await rq.close().timeout(const Duration(seconds: 30));
+        if (rs.statusCode == 416 && got > 0) {
+          // السيرفر بيقول مفيش بعد اللي عندنا
+          try {
+            await rs.drain<void>();
+          } catch (_) {}
+          if (total > 0 && got == total && _isApk(part)) break;
+          try {
+            part.deleteSync();
+          } catch (_) {}
+          got = 0;
+          continue;
+        }
+        if (rs.statusCode != 200 && rs.statusCode != 206) {
+          try {
+            await rs.drain<void>();
+          } catch (_) {}
+          throw 'http ${rs.statusCode}';
+        }
+        final append = got > 0 && rs.statusCode == 206;
+        if (got > 0 && !append) got = 0; // السيرفر تجاهل Range → الملف ده من الأول
+        final cr = rs.headers.value(HttpHeaders.contentRangeHeader) ?? '';
+        final crm = RegExp(r'/(\d+)\s*$').firstMatch(cr);
+        if (crm != null) {
+          total = int.parse(crm.group(1)!);
+        } else if (rs.contentLength > 0) {
+          total = append ? got + rs.contentLength : rs.contentLength;
+        }
+        await _save(tag, url, total, got, finalPath, false);
+        final sink = part.openWrite(
+            mode: append ? FileMode.append : FileMode.write);
+        var lastSaved = got;
+        try {
+          await for (final chunk in rs.timeout(const Duration(seconds: 60))) {
+            if (isCancelled()) break;
+            sink.add(chunk);
+            got += chunk.length;
+            onProgress(total > 0 ? (got / total).clamp(0.0, 1.0) : null);
+            if (got - lastSaved >= 256 * 1024) {
+              await sink.flush();
+              await _save(tag, url, total, got, finalPath, false);
+              lastSaved = got;
+            }
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+        await _save(tag, url, total, got, finalPath, false);
+        break;
+      }
+    } catch (e) {
+      // أي فشل في النص: الحالة والملف الناقص بيتحفظوا للاستكمال
+      try {
+        got = part.existsSync() ? part.lengthSync() : got;
+      } catch (_) {}
+      await _save(tag, url, total, got, finalPath, false);
+      rethrow;
+    } finally {
+      hc.close(force: true);
+    }
+    if (isCancelled()) return (file: null, got: got, total: total);
+    if ((total > 0 && got != total) || got < 1024 * 1024) {
+      return (file: null, got: got, total: total);
+    }
+    if (!_isApk(part)) throw 'not apk';
+    if (out.existsSync()) out.deleteSync();
+    final f = await part.rename(finalPath);
+    await _save(tag, url, total > 0 ? total : got, got, finalPath, true);
+    onProgress(1);
+    return (file: f, got: got, total: total > 0 ? total : got);
+  }
+}
+
+
+// ===== شريط التحديث الثابت في الشاشة الرئيسية (زي A2R Contacts) =====
+// الحالة في الذاكرة بس: ✕ بيخفي الشريط للفتحة دي، والملف والحالة المحفوظة
+// مبيتمسوش، فبيرجع يظهر الفتحة الجاية (الاسترجاع قبل فحص GitHub، حتى من غير نت).
+class UpdBannerState {
+  final AppRelease r;
+  final bool downloading;
+  final bool ready;
+  final bool partial;
+  final double? progress;
+  final int received;
+  final int total;
+  final String? error;
+  final VoidCallback? onCancel;
+  const UpdBannerState(this.r,
+      {this.downloading = false,
+      this.ready = false,
+      this.partial = false,
+      this.progress,
+      this.received = 0,
+      this.total = 0,
+      this.error,
+      this.onCancel});
+}
+
+final ValueNotifier<UpdBannerState?> updBanner = ValueNotifier(null);
+
+String _updMb(int b) => '${(b / 1048576).toStringAsFixed(1)} ميجا';
+
+/// نفس شكل UpdateBanner في A2R Contacts: عنوان + ✕، وزر تثبيت/استكمال/تحديث.
+class UpdateBanner extends StatelessWidget {
+  final UpdBannerState s;
+  final VoidCallback onGo;
+  final VoidCallback onBrowser;
+  final VoidCallback onClose;
+  const UpdateBanner(
+      {super.key,
+      required this.s,
+      required this.onGo,
+      required this.onBrowser,
+      required this.onClose});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final background = cs.primaryContainer;
+    final foreground = cs.onPrimaryContainer;
+    final String title;
+    if (s.downloading) {
+      final percent =
+          s.progress == null ? null : '${(s.progress! * 100).round()}%';
+      title = percent == null
+          ? 'بينزل التحديث ${s.r.tag}…'
+          : 'بينزل التحديث ${s.r.tag}… $percent من الحجم';
+    } else if (s.ready) {
+      title = 'التحديث ${s.r.tag} اتنزل';
+    } else if (s.partial) {
+      final percent =
+          s.total > 0 ? '${((s.received * 100) ~/ s.total).clamp(0, 100)}%' : '';
+      title = 'التحديث ${s.r.tag} نزل منه $percent';
+    } else {
+      title = 'فيه نسخة جديدة ${s.r.tag}';
+    }
+    final sizeLine = s.total > 0
+        ? '${_updMb(s.received)} من ${_updMb(s.total)}'
+        : _updMb(s.received);
+    return Container(
+      color: background,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                s.downloading
+                    ? Icons.downloading
+                    : (s.ready
+                        ? Icons.check_circle_outline
+                        : Icons.system_update),
+                size: 16,
+                color: foreground,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: foreground,
+                  ),
+                ),
+              ),
+              InkWell(
+                onTap: s.downloading ? null : onClose,
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.close,
+                    size: 16,
+                    color: s.downloading
+                        ? foreground.withAlpha(120)
+                        : foreground,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (s.downloading) ...[
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: s.progress,
+                minHeight: 5,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    sizeLine,
+                    style: TextStyle(fontSize: 11, color: foreground),
+                  ),
+                ),
+                TextButton(
+                  onPressed: s.onCancel,
+                  child: Text(
+                    'إلغاء',
+                    style: TextStyle(fontSize: 12, color: foreground),
+                  ),
+                ),
+              ],
+            ),
+          ] else if (s.ready) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                FilledButton(
+                  onPressed: onGo,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(96, 36),
+                  ),
+                  child: const Text('تثبيت'),
+                ),
+                const SizedBox(width: 8),
+                if (s.error != null)
+                  TextButton(
+                    onPressed: onBrowser,
+                    child: Text(
+                      'فتح في المتصفح',
+                      style: TextStyle(fontSize: 12, color: foreground),
+                    ),
+                  ),
+              ],
+            ),
+            if (s.error != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                s.error!,
+                style: TextStyle(fontSize: 11, color: foreground),
+              ),
+            ],
+          ] else if (s.partial) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                FilledButton(
+                  onPressed: onGo,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(96, 36),
+                  ),
+                  child: Text(s.total > 0
+                      ? 'استكمال التحميل ${((s.received * 100) ~/ s.total).clamp(0, 100)}%'
+                      : 'استكمال التحميل'),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: onBrowser,
+                  child: Text(
+                    'فتح في المتصفح',
+                    style: TextStyle(fontSize: 12, color: foreground),
+                  ),
+                ),
+              ],
+            ),
+            if (s.error != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                s.error!,
+                style: TextStyle(fontSize: 11, color: foreground),
+              ),
+            ],
+          ] else ...[
+            if (s.error != null) ...[
+              const SizedBox(height: 4),
+              Text(s.error!,
+                  style: const TextStyle(fontSize: 11, color: Colors.red)),
+            ],
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: onGo,
+                child: Text(
+                  s.error == null ? 'تحديث' : 'حاول تاني',
+                  style: TextStyle(fontSize: 12, color: foreground),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// الشريط في عمود الشاشة الرئيسية (بعرض العمود كله)، زي Contacts.
+Widget updBannerWidget() => ValueListenableBuilder<UpdBannerState?>(
+      valueListenable: updBanner,
+      builder: (context, s, _) => s == null
+          ? const SizedBox.shrink()
+          : UpdateBanner(
+              s: s,
+              onGo: () => AppUpdate.bannerGo(context),
+              onBrowser: () => AppUpdate.bannerBrowser(context),
+              onClose: AppUpdate.bannerClose,
+            ),
+    );
+
+class AppUpdate {
+  static DateTime? _lastCheck;
+  static String? _skippedTag; // «بعدين»: مش هنسأل تاني لحد ما التطبيق يتفتح من جديد
+  static AppRelease? _pending;
+  static bool _checking = false;
+  static bool _dialogOpen = false;
+  static bool _downloading = false;
+
+  static HttpClient _client() => HttpClient()
+    ..connectionTimeout = const Duration(seconds: 20)
+    ..userAgent = 'A2R-app/$kVersion';
+
+  /// فحص الملف الكامل قبل ما نقول «تثبيت» وبقبل التثبيت نفسه (زي Contacts):
+  /// نفس الحزمة + versionCode أحدث + نفس التوقيع، من الكود الأصلي في build-apk.yml.
+  /// لو المعالج الأصلي مش موجود (build-apk.yml لسه مترفعش) بنكتفي بفحص
+  /// الحجم وPK اللي موجود، وأندرويد نفسه بيرفض التوقيع المختلف وقت التثبيت.
+  static Future<bool> _verifyApk(String path) async {
+    try {
+      final r =
+          await _kUpdateChannel.invokeMethod('verifyApk', {'path': path});
+      if (r is Map) return r['ok'] == true;
+      return true;
+    } on MissingPluginException {
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static void _showBanner(UpdBannerState s, {bool force = false}) {
+    if (!force && s.r.tag == _skippedTag) return; // ✕ للفتحة دي بس
+    updBanner.value = s;
+  }
+
+  /// ✕: إخفاء للفتحة دي بس (في الذاكرة) — الملف والحالة مبيتمسوش،
+  /// فالشريط بيرجع الفتحة الجاية من الاسترجاع.
+  static void bannerClose() {
+    final s = updBanner.value;
+    if (s != null) _skippedTag = s.r.tag;
+    updBanner.value = null;
+  }
+
+  static Future<void> bannerGo(BuildContext context) async {
+    final s = updBanner.value;
+    if (s == null || _downloading) return;
+    await _install(context, s.r, fromBanner: true);
+  }
+
+  static Future<void> bannerBrowser(BuildContext context) async {
+    final s = updBanner.value;
+    if (s == null) return;
+    await _offerBrowser(context, s.r, 'فتح في المتصفح');
+  }
+
+  /// حالة الشريط من اللي نازل على الموبايل: كامل (بعد فحص الحزمة/التوقيع)
+  /// = «تثبيت»، ناقص = «استكمال التحميل X%»، مفيش = نسخة جديدة.
+  static Future<void> _refreshBanner(AppRelease r,
+      {bool force = false}) async {
+    if (_downloading) return;
+    final st = await _UpdDl.status(r.tag, r.apkUrl, r.size);
+    if (st.done && st.path != null) {
+      if (await _verifyApk(st.path!)) {
+        _showBanner(
+            UpdBannerState(r,
+                ready: true, received: st.got, total: st.total),
+            force: force);
+        return;
+      }
+      // الملف الكامل طلع مش صالح: نمسحه علشان ميعرضش «تثبيت» تاني (زي Contacts)
+      await _UpdDl._clear();
+      _showBanner(
+          UpdBannerState(r,
+              total: r.size, error: 'الملف اللي نزل مش صالح، نزّله تاني.'),
+          force: force);
+      return;
+    }
+    _showBanner(
+        UpdBannerState(r,
+            partial: st.got > 0, received: st.got, total: st.total),
+        force: force);
+  }
+
+  /// زرار العرض حسب اللي نازل على الموبايل: تثبيت / استكمال X% / حدّث (أو جرّبها للتجريبي).
+  /// ولو في نسخة أحدث من المحفوظة، المحفوظة بتتمسح الأول.
+  static Future<({String btn, String extra})> _offerLabel(
+      AppRelease r, String freshBtn) async {
+    final st = await _UpdDl.status(r.tag, r.apkUrl, r.size);
+    final pct = st.total > 0 ? (st.got * 100 ~/ st.total) : 0;
+    if (st.done) {
+      return (
+        btn: 'تثبيت',
+        extra: '\nالنسخة نزلت خلاص وموجودة على الموبايل — دوس «تثبيت» على طول.'
+      );
+    }
+    if (st.got > 0) {
+      return (
+        btn: 'استكمال التحميل $pct%',
+        extra: '\nنزل منها $pct% قبل كده — هنكمل من مكان ما وقف، مش من الأول.'
+      );
+    }
+    return (btn: freshBtn, extra: '');
+  }
+
+  /// أحدث إصدار شير (shared-v1.N) من قايمة الإصدارات — Latest بتاع GitHub
+  /// بتاع النسخة الأساسية، فالشير مبيقراهوش أبداً.
+  static Future<AppRelease?> fetchLatest() async {
+    final c = _client();
+    try {
+      final req = await c.getUrl(
+          Uri.parse('https://api.github.com/repos/$kUpdateRepo/releases?per_page=30'));
+      req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
+      final res = await req.close().timeout(const Duration(seconds: 20));
+      final body =
+          await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) return null;
+      final list = jsonDecode(body);
+      if (list is! List) return null;
+      AppRelease? best;
+      for (final j in list) {
+        if (j is! Map || j['draft'] == true) continue;
+        final tag = (j['tag_name'] ?? '').toString();
+        if (!tag.startsWith(kUpdateTagPrefix)) continue;
+        String? apk;
+        var size = 0;
+        final assets = j['assets'];
+        if (assets is List) {
+          for (final a in assets) {
+            if (a is! Map) continue;
+            final name = (a['name'] ?? '').toString();
+            final u = (a['browser_download_url'] ?? '').toString();
+            if (name != kUpdateApkName || u.isEmpty) continue;
+            apk = u;
+            size = a['size'] is int ? a['size'] as int : 0;
+            break;
+          }
+        }
+        if (apk == null) continue;
+        if (best != null && !a2rIsNewer(tag, best.tag)) continue;
+        final page = (j['html_url'] ?? '').toString();
+        best = AppRelease(
+            tag: tag,
+            apkUrl: apk,
+            size: size,
+            pageUrl:
+                page.isEmpty ? 'https://github.com/$kUpdateRepo/releases/tag/$tag' : page);
+      }
+      return best;
+    } catch (e) {
+      AppLog.i('update api: $e');
+      return null;
+    } finally {
+      c.close(force: true);
+    }
+  }
+
+  /// فحص هادي: أول ما التطبيق يفتح، وبعد كده مرة كل ~6 ساعات بالكتير وهو مفتوح.
+  /// زي Contacts: الاسترجاع الأول (اللي نزل قبل كده يظهر في الشريط حتى لو
+  /// مفيش نت)، وبعده فحص GitHub — ولو في أحدث من المحفوظ هو اللي يتعرض،
+  /// وملف القديم بيتمسح وقت ما تنزيل الجديد يبدأ (في _install) مش قبل كده.
+  static Future<void> autoCheck() async {
+    if (!Platform.isAndroid || _checking || _downloading) return;
+    _checking = true;
+    try {
+      if (a2rVersionNumber(kVersion) != null) {
+        await _UpdDl.pruneInstalled(kVersion, (a, b) => a2rIsNewer(a, b));
+      }
+      final st = await _UpdDl.stored();
+      if (st != null && a2rIsNewer(st.tag, kVersion)) {
+        final rel = AppRelease(
+            tag: st.tag,
+            apkUrl: st.url,
+            size: st.total,
+            pageUrl: 'https://github.com/$kUpdateRepo/releases/tag/${st.tag}');
+        _pending = rel;
+        await _refreshBanner(rel);
+      }
+      final now = DateTime.now();
+      final last = _lastCheck;
+      if (last != null && now.difference(last) < const Duration(hours: 6)) {
+        return;
+      }
+      _lastCheck = now;
+      final r = await fetchLatest();
+      if (r != null && r.apkUrl != null && a2rIsNewer(r.tag, kVersion)) {
+        if (st != null && a2rIsNewer(st.tag, r.tag)) {
+          // المحفوظ أحدث من المنشور (تجريبي مثلاً): هو اللي يفضل معروض
+          await _refreshBanner(_pending!);
+        } else {
+          _pending = r;
+          await _refreshBanner(r);
+        }
+      } else if (r != null && st == null) {
+        _pending = null;
+        if (!_downloading) updBanner.value = null; // على آخر نسخة
+      }
+      // GitHub مش واصل: شريط المحفوظ اللي ظهر من الاسترجاع بيفضل زي ما هو
+    } catch (e, st) {
+      AppLog.e('update.check', e, st);
+    } finally {
+      _checking = false;
+    }
+  }
+
+  /// الشريط ثابت في عمود الشاشة الرئيسية ومبيقاطعش الشغل (زي Contacts):
+  /// هنا بس بنحدّث حالته من اللي نازل على الموبايل.
+  static Future<void> maybeOffer(BuildContext context,
+      {bool busy = false}) async {
+    final r = _pending;
+    if (r == null || _downloading) return;
+    await _refreshBanner(r);
+  }
+
+  /// زرار «دوّر على تحديث» في الإعدادات.
+  static Future<void> manualCheck(BuildContext context) async {
+    if (_downloading || _dialogOpen) return;
+    final nav = Navigator.of(context, rootNavigator: true);
+    _dialogOpen = true;
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => const Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          content: Row(children: [
+            SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5)),
+            SizedBox(width: 16),
+            Expanded(child: Text('بندوّر على تحديث...')),
+          ]),
+        ),
+      ),
+    ));
+    AppRelease? r;
+    try {
+      r = await fetchLatest();
+      _lastCheck = DateTime.now();
+    } catch (e, st) {
+      AppLog.e('update.manual', e, st);
+    }
+    nav.pop();
+    _dialogOpen = false;
+    if (!context.mounted) return;
+    if (r == null) {
+      // من غير نت: لو في تحديث نازل خلاص/بيتنزّل على الموبايل نعرضه (تثبيت/استكمال)
+      final st = await _UpdDl.stored();
+      if (st != null &&
+          a2rIsNewer(st.tag, kVersion, unknownLocalIsOld: true) &&
+          context.mounted) {
+        final rel = AppRelease(
+            tag: st.tag,
+            apkUrl: st.url,
+            size: st.total,
+            pageUrl: 'https://github.com/$kUpdateRepo/releases/tag/${st.tag}');
+        _pending = rel;
+        _skippedTag = null; // فحص يدوي = الشريط يرجع يظهر حتى لو اتقفل بـ ✕
+        await _refreshBanner(rel, force: true);
+        if (context.mounted) {
+          snack(context,
+              'في تحديث جديد ${rel.tag} — هتلاقي شريط التحديث في الشاشة الرئيسية');
+        }
+        return;
+      }
+      snack(context, 'مقدرناش نوصل لـ GitHub دلوقتي. اتأكد من النت وجرّب تاني');
+      return;
+    }
+    if (a2rVersionNumber(kVersion) != null) {
+      await _UpdDl.pruneInstalled(kVersion, (a, b) => a2rIsNewer(a, b));
+    }
+    if (!a2rIsNewer(r.tag, kVersion, unknownLocalIsOld: true)) {
+      snack(context, 'إنت على آخر نسخة v$kVersion');
+      return;
+    }
+    if (r.apkUrl == null) {
+      snack(context, 'في نسخة ${r.tag} بس ملف التثبيت لسه مش جاهز. جرّب كمان شوية');
+      return;
+    }
+    _pending = r;
+    _skippedTag = null; // فحص يدوي = الشريط يرجع يظهر حتى لو اتقفل بـ ✕
+    await _refreshBanner(r, force: true);
+    if (context.mounted) {
+      snack(context,
+          'في تحديث جديد ${r.tag} — هتلاقي شريط التحديث في الشاشة الرئيسية');
+    }
+  }
+
+  /// أحدث نسخة شير تجريبية (pre-release) فيها A2R-Shared.apk وأحدث من المتثبتة، من رد الـ API بتاع قايمة النسخ.
+  /// التحديث العادي عمره ما بيشوف التجريبي (بيقرا releases/latest بس، وGitHub بيستبعد التجريبي منها).
+  static AppRelease? pickPreRelease(Object? json, String local) {
+    if (json is! List) return null;
+    AppRelease? best;
+    for (final j in json) {
+      if (j is! Map || j['prerelease'] != true || j['draft'] == true) continue;
+      final tag = (j['tag_name'] ?? '').toString();
+      if (!tag.startsWith(kUpdateTagPrefix)) continue;
+      String? apk;
+      var size = 0;
+      final assets = j['assets'];
+      if (assets is List) {
+        for (final a in assets) {
+          if (a is! Map) continue;
+          final name = (a['name'] ?? '').toString();
+          final u = (a['browser_download_url'] ?? '').toString();
+          if (!name.toLowerCase().endsWith('.apk') || u.isEmpty) continue;
+          apk = u;
+          size = a['size'] is int ? a['size'] as int : 0;
+          if (name == kUpdateApkName) break;
+        }
+      }
+      if (apk == null || !a2rIsNewer(tag, local, unknownLocalIsOld: true)) continue;
+      if (best != null && !a2rIsNewer(tag, best.tag)) continue;
+      final page = (j['html_url'] ?? '').toString();
+      best = AppRelease(
+          tag: tag,
+          apkUrl: apk,
+          size: size,
+          pageUrl: page.isEmpty ? 'https://github.com/$kUpdateRepo/releases' : page);
+    }
+    return best;
+  }
+
+  /// ok=false: مقدرناش نوصل لـ GitHub.
+  static Future<({bool ok, AppRelease? r})> fetchPreRelease() async {
+    final c = _client();
+    try {
+      final req = await c.getUrl(Uri.parse('https://api.github.com/repos/$kUpdateRepo/releases?per_page=30'));
+      req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
+      final res = await req.close().timeout(const Duration(seconds: 20));
+      final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 20));
+      if (res.statusCode != 200) return (ok: false, r: null);
+      return (ok: true, r: pickPreRelease(jsonDecode(body), kVersion));
+    } catch (e) {
+      AppLog.i('prerelease: $e');
+      return (ok: false, r: null);
+    } finally {
+      c.close(force: true);
+    }
+  }
+
+  /// ضغطة طويلة مخفية (ثانيتين) على «دوّر على تحديث»: لأحمد بس عشان يجرّب النسخة قبل ما ينشرها.
+  /// مبيظهرش لوحده أبداً، ومبيغيّرش التحديث العادي.
+  static Future<void> testerCheck(BuildContext context) async {
+    if (_downloading || _dialogOpen) return;
+    final nav = Navigator.of(context, rootNavigator: true);
+    _dialogOpen = true;
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => const Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          content: Row(children: [
+            SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5)),
+            SizedBox(width: 16),
+            Expanded(child: Text('بندوّر على نسخة تجريبية...')),
+          ]),
+        ),
+      ),
+    ));
+    final got = await fetchPreRelease();
+    nav.pop();
+    _dialogOpen = false;
+    if (!context.mounted) return;
+    if (!got.ok) {
+      snack(context, 'مقدرناش نوصل لـ GitHub دلوقتي. اتأكد من النت وجرّب تاني');
+      return;
+    }
+    final r = got.r;
+    if (r == null) {
+      snack(context, 'مفيش نسخة تجريبية أحدث');
+      return;
+    }
+    final lbl = await _offerLabel(r, 'جرّبها');
+    if (!context.mounted) return;
+    _dialogOpen = true;
+    try {
+      final go = await askYesNo(context, 'نسخة تجريبية ${r.tag} — جرّبها؟',
+          'النسخة اللي عندك v$kVersion. دي لسه متنشرتش للموظفين. بتتثبت فوق القديم وشغلك وملفاتك بيفضلوا زي ما هما.${lbl.extra}',
+          yes: lbl.btn, no: 'لا');
+      if (go && context.mounted) await _install(context, r);
+    } finally {
+      _dialogOpen = false;
+    }
+  }
+
+  static Future<void> _install(BuildContext context, AppRelease r,
+      {bool fromBanner = false}) async {
+    final url = r.apkUrl;
+    if (url == null) return;
+    _downloading = true;
+    await _UpdDl.pruneOlderThan(r.tag, (a, b) => a2rIsNewer(a, b));
+    final st = await _UpdDl.status(r.tag, url, r.size);
+    File? apk = st.done && st.path != null ? File(st.path!) : null;
+    var got = st.got;
+    var total = st.total;
+    var cancelled = false;
+    if (apk == null) {
+      final progress =
+          ValueNotifier<double?>(total > 0 ? got / total : null);
+      HttpClient? client;
+      final nav = Navigator.of(context, rootNavigator: true);
+      if (fromBanner) {
+        // التنزيل بيبان في الشريط نفسه (زي Contacts) و✕ مقفول وهو بينزل
+        var lastPct = -1;
+        void showDl(double? v) {
+          final pct = v == null ? -1 : (v * 100).round();
+          if (pct == lastPct) return;
+          lastPct = pct;
+          updBanner.value = UpdBannerState(r,
+              downloading: true,
+              progress: v,
+              received: total > 0 && v != null ? (v * total).round() : got,
+              total: total,
+              onCancel: () {
+                cancelled = true;
+                client?.close(force: true);
+              });
+        }
+
+        showDl(progress.value);
+        progress.addListener(() => showDl(progress.value));
+      }
+      if (!fromBanner) {
+        unawaited(showDialog<void>(
+        context: context,
+        useRootNavigator: true,
+        barrierDismissible: false,
+        builder: (c) => PopScope(
+          canPop: false,
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              title: Text('بننزّل ${r.tag}'),
+              content: ValueListenableBuilder<double?>(
+                valueListenable: progress,
+                builder: (context, v, child) => Column(mainAxisSize: MainAxisSize.min, children: [
+                  LinearProgressIndicator(value: v),
+                  const SizedBox(height: 10),
+                  Text(v == null ? 'استنى شوية...' : '${(v * 100).round()}%'),
+                ]),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    cancelled = true; // وقف آمن: اللي نزل بيتحفظ وبيتكمل بعدين
+                    client?.close(force: true);
+                  },
+                  child: const Text('وقف واستكمل بعدين'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        ));
+      }
+      try {
+        final res = await _UpdDl.download(
+          tag: r.tag,
+          url: url,
+          size: r.size,
+          onProgress: (p) => progress.value = p,
+          isCancelled: () => cancelled,
+          onClient: (c) => client = c,
+        );
+        apk = res.file;
+        got = res.got;
+        total = res.total;
+      } catch (e, st2) {
+        if (!cancelled) AppLog.e('update.download', e, st2);
+        final st3 = await _UpdDl.status(r.tag, url, r.size);
+        got = st3.got;
+        total = st3.total;
+        apk = st3.done && st3.path != null ? File(st3.path!) : null;
+      } finally {
+        if (!fromBanner) nav.pop();
+        progress.dispose();
+      }
+    }
+    _downloading = false;
+    if (!context.mounted) return;
+    final pct = total > 0 ? (got * 100 ~/ total) : 0;
+    if (cancelled || apk == null) {
+      if (fromBanner) {
+        // اللي نزل محفوظ والشريط بيقول وقف عند كام % (زي Contacts)
+        updBanner.value = UpdBannerState(r,
+            partial: got > 0,
+            received: got,
+            total: total,
+            error: got > 0
+                ? 'التنزيل وقف عند $pct% — دوس «استكمال التحميل» وهنكمّل من مكان ما وقف.'
+                : 'مش قادر ينزل التحديث، جرّب تاني.');
+        return;
+      }
+      if (cancelled) {
+        snack(context,
+            'وقفنا التحميل عند $pct% — دوس «دوّر على تحديث» وهيكمل من مكانه');
+        return;
+      }
+      if (got > 0) {
+        snack(context,
+            'التحميل وقف عند $pct% — دوس «دوّر على تحديث» وهيكمل من مكانه');
+        return;
+      }
+      await _offerBrowser(context, r, 'التنزيل ماكملش');
+      return;
+    }
+    // قبل التثبيت: نفس الحزمة + أحدث + نفس التوقيع (زي Contacts)
+    if (!await _verifyApk(apk.path)) {
+      await _UpdDl._clear();
+      if (fromBanner) {
+        updBanner.value = UpdBannerState(r,
+            total: r.size, error: 'الملف اللي نزل مش صالح، نزّله تاني.');
+        return;
+      }
+      if (context.mounted) {
+        snack(context, 'الملف اللي نزل مش صالح، نزّله تاني من «دوّر على تحديث»');
+      }
+      return;
+    }
+    if (fromBanner) {
+      // كامل وجاهز: الشريط بيقول «اتنزل» + «تثبيت» ويفضل لو التثبيت ماكملش
+      updBanner.value =
+          UpdBannerState(r, ready: true, received: got, total: total);
+    }
+    if (!context.mounted) return;
+    await _openInstaller(context, apk, r);
+  }
+
+  static Future<void> _openInstaller(BuildContext context, File apk, AppRelease r) async {
+    try {
+      // أندرويد 8+: لازم «السماح بتثبيت تطبيقات من المصدر ده» لـ A2R (أول مرة بس).
+      final st = await Permission.requestInstallPackages.status;
+      if (!st.isGranted) {
+        if (!context.mounted) return;
+        final ok = await askYesNo(context, 'إذن تثبيت التحديث',
+            'أول مرة بس: هتفتح صفحة «تثبيت تطبيقات غير معروفة». فعّل «السماح من المصدر ده» لـ A2R وارجع بزرار الرجوع، والتثبيت هيكمل.',
+            yes: 'افتح', no: 'بعدين');
+        if (!ok) return;
+        await Permission.requestInstallPackages.request();
+      }
+      final res = await OpenFilex.open(apk.path, type: 'application/vnd.android.package-archive');
+      if (res.type != ResultType.done) throw StateError('${res.type}: ${res.message}');
+    } catch (e, st) {
+      AppLog.e('update.install', e, st);
+      if (context.mounted) await _offerBrowser(context, r, 'شاشة التثبيت مفتحتش');
+    }
+  }
+
+  /// لو التنزيل أو التثبيت فشل (زي TLS على تليفونات قديمة): نفتح رابط التحديث في المتصفح.
+  static Future<void> _offerBrowser(BuildContext context, AppRelease r, String title) async {
+    final go = await askYesNo(context, title,
+        'تقدر تنزّل التحديث ${r.tag} من المتصفح وتثبّته من التنزيلات.',
+        yes: 'افتح في المتصفح', no: 'بعدين');
+    if (!go) return;
+    final url = r.apkUrl ?? r.pageUrl;
+    try {
+      final ok = await _kUpdateChannel.invokeMethod<bool>('openUrl', url);
+      if (ok == true) return;
+    } catch (e, st) {
+      AppLog.e('update.browser', e, st);
+    }
+    await Clipboard.setData(ClipboardData(text: url));
+    if (context.mounted) snack(context, 'مقدرناش نفتح المتصفح. الرابط اتنسخ: افتح المتصفح والصقه');
+  }
+}
+
+// =====================================================================
 //  الشاشة الرئيسية
 // =====================================================================
+
+
+// =====================================================================
+//  فتح ملف من بره البرنامج («فتح باستخدام» / مشاركة) — التمييز لكل مكان:
+//  صورة → الباتش (وينفع تضيف صورة باتش تانية من جوه)،
+//  PDF → البرنامج بيخيّر الموظف: الباتش ولا ملف إيصالات الدفع.
+// =====================================================================
+class OpenedFiles {
+  static const _ch = MethodChannel('a2r/open_files');
+
+  /// بيزيد لما ملف يوصل والبرنامج شغال، عشان الشاشة الرئيسية تفتحه.
+  static final ValueNotifier<int> signal = ValueNotifier<int>(0);
+
+  static void init() {
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'opened') signal.value++;
+      return null;
+    });
+  }
+
+  static bool isPdf(String path) => path.toLowerCase().endsWith('.pdf');
+
+  /// الملفات اللي وصلت من بره ولسه متفتحتش (نسخ جوه البرنامج، الأصل بره زي ما هو).
+  static Future<List<String>> takePending() async {
+    try {
+      final r = await _ch.invokeListMethod<String>('takePending');
+      return (r ?? const <String>[]).where((e) => File(e).existsSync()).toList();
+    } catch (e, st) {
+      // نسخة قديمة من غير القناة دي: مفيش ملفات جاية، والبرنامج يكمل عادي.
+      AppLog.e('opened.takePending', e, st);
+      return const [];
+    }
+  }
+
+  /// اختيار ملف من جوه البرنامج بمختار النظام: بيظهر كل التطبيقات اللي على
+  /// الجهاز (متصفحات، صور، ملفات) والموظف يختار منها، مش قايمة أسماء ملفات.
+  /// [pdfOnly] لملف الإيصالات (PDF بس)، وغير كده PDF وصور والتمييز بالمكان:
+  /// صورة للباتش وPDF للإيصالات. بيرجّع مسار نسخة جوه البرنامج أو null لو لغى.
+  static Future<String?> pickFile({bool pdfOnly = false}) async {
+    final r = await _ch.invokeMethod<String>('pickFile', {'pdfOnly': pdfOnly});
+    return (r == null || r.isEmpty) ? null : r;
+  }
+
+  /// صفحات الـ PDF صور JPEG (الترجمة بتحصل في النيتف بـ PdfRenderer).
+  static Future<List<String>> _renderPdf(String pdfPath) async {
+    final dir = Directory(
+        '${(await Store.dir()).path}/pdf_pages_${DateTime.now().microsecondsSinceEpoch}');
+    await dir.create(recursive: true);
+    final r = await _ch.invokeListMethod<String>(
+        'renderPdf', {'path': pdfPath, 'outDir': dir.path});
+    final pages = (r ?? const <String>[]).where((e) => File(e).existsSync()).toList();
+    if (pages.isEmpty) throw Exception('الملف ده مفيهوش صفحات مقروءة');
+    return pages;
+  }
+
+  /// نسخة الملف اللي وصلت من بره بتروح «ملفاتي» لو مفتحناهاش، ومبتتمسحش.
+  static Future<void> archiveCopy(String path) async {
+    try {
+      final f = File(path);
+      if (!await f.exists()) return;
+      final base = path.split('/').last;
+      final dst =
+          '${(await Store.dir()).path}/opened_${DateTime.now().microsecondsSinceEpoch}_$base';
+      await f.copy(dst);
+      await Store.archivePath(dst);
+      await f.delete();
+    } catch (e, st) {
+      AppLog.e('opened.archiveCopy', e, st);
+    }
+  }
+
+  /// PDF (أو أكتر) → صور صفحات محفوظة جاهزة تبقى صفحات ملف إيصالات.
+  /// على النجاح نسخ الـ PDF المؤقتة بتتمسح (الأصل بره البرنامج زي ما هو)،
+  /// وعلى الفشل بتروح «ملفاتي» ومفيش حاجة بتضيع.
+  static Future<List<String>> pdfPagesToReceiptImages(List<String> pdfPaths) async {
+    Store.working++;
+    final out = <String>[];
+    try {
+      for (final pdf in pdfPaths) {
+        final pages = await _renderPdf(pdf);
+        for (final pg in pages) {
+          final saved = await persistImage(
+              pg, 'r_${DateTime.now().microsecondsSinceEpoch}.jpg',
+              filter: ScanFilter.original,
+              applyNow: false,
+              keepOriginal: true,
+              profile: ImageQualityProfile.receipts);
+          await Store.setEnhanced(saved, true); // صفحة جاهزة: مفيش فلتر تلقائي عليها
+          out.add(saved);
+          await Store.del(pg); // صورة الصفحة المؤقتة اتحفظت خلاص في المسودة
+        }
+      }
+      for (final pdf in pdfPaths) {
+        await Store.del(pdf); // نسخة مؤقتة، الأصل بره البرنامج متلمسش
+      }
+      return out;
+    } catch (e, st) {
+      AppLog.e('opened.pdfPages', e, st);
+      for (final pdf in pdfPaths) {
+        await archiveCopy(pdf);
+      }
+      for (final x in out) {
+        await Store.archivePath(x); // الصفحات اللي اتجهزت متضيعش
+      }
+      rethrow;
+    } finally {
+      Store.working--;
+    }
+  }
+
+  /// PDF (أو أكتر) اختار الموظف يفتحه في الباتش → صفحاته صور باتش محفوظة
+  /// بنفس طريقة صورة الباتش من المعرض (وينفع «ضيف باتش» بعدها من جوه).
+  /// على الفشل نسخ الـ PDF بتروح «ملفاتي» ومفيش حاجة بتضيع.
+  static Future<List<String>> pdfPagesToBatchImages(List<String> pdfPaths) async {
+    Store.working++;
+    final out = <String>[];
+    try {
+      for (final pdf in pdfPaths) {
+        final pages = await _renderPdf(pdf);
+        for (final pg in pages) {
+          final saved = await persistImage(
+              pg, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
+              filter: ScanFilter.adaptive,
+              applyNow: false,
+              profile: ImageQualityProfile.batch);
+          out.add(saved);
+          await Store.del(pg); // صورة الصفحة المؤقتة اتحفظت خلاص
+        }
+      }
+      for (final pdf in pdfPaths) {
+        await Store.del(pdf); // نسخة مؤقتة، الأصل بره البرنامج متلمسش
+      }
+      return out;
+    } catch (e, st) {
+      AppLog.e('opened.pdfBatchPages', e, st);
+      for (final pdf in pdfPaths) {
+        await archiveCopy(pdf);
+      }
+      for (final x in out) {
+        await Store.archivePath(x); // الصفحات اللي اتجهزت متضيعش
+      }
+      rethrow;
+    } finally {
+      Store.working--;
+    }
+  }
+
+  /// صورة (أو أكتر) من بره → صور باتش محفوظة بنفس طريقة صورة الباتش من المعرض.
+  static Future<List<String>> imagesToBatchImages(List<String> paths) async {
+    Store.working++;
+    final out = <String>[];
+    try {
+      for (final x in paths) {
+        final saved = await persistImage(
+            x, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
+            filter: ScanFilter.adaptive,
+            applyNow: false,
+            profile: ImageQualityProfile.batch);
+        out.add(saved);
+      }
+      for (final x in paths) {
+        await Store.del(x); // نسخة مؤقتة، الأصل بره البرنامج متلمسش
+      }
+      return out;
+    } catch (e, st) {
+      AppLog.e('opened.batchImages', e, st);
+      for (final x in paths) {
+        await archiveCopy(x);
+      }
+      for (final x in out) {
+        await Store.archivePath(x);
+      }
+      rethrow;
+    } finally {
+      Store.working--;
+    }
+  }
+}
 
 class MainScreen extends StatefulWidget {
   final Session session;
@@ -5910,14 +8690,18 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    OpenedFiles.signal.addListener(_onOpenedSignal);
     _init();
   }
 
   @override
   void dispose() {
+    OpenedFiles.signal.removeListener(_onOpenedSignal);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
+
+  void _onOpenedSignal() => unawaited(_checkOpenedFiles());
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -5927,6 +8711,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   Future<void> _onResume() async {
     // مفيش مسح بالوقت: كل حاجة بتفضل في "ملفاتي" لحد ما تتمسح بالإيد
     await _reload();
+    unawaited(_checkOpenedFiles()); // ملف اتفتح بـ A2R والبرنامج كان شغال
+    unawaited(_checkUpdate());
+  }
+
+  /// فحص التحديث (هادي، مرة كل ~6 ساعات بالكتير) وبعده بنعرضه لو الشاشة الرئيسية فاضية.
+  Future<void> _checkUpdate() async {
+    await AppUpdate.autoCheck();
+    if (mounted) unawaited(AppUpdate.maybeOffer(context, busy: busy));
   }
 
   /// وقت مختصر: "النهارده 14:05" أو "24/11 14:05".
@@ -5954,9 +8746,174 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         snack(context, 'قايمة «ملفاتي» كانت بايظة، فمفيش حاجة اتمسحت: الصور القديمة ($rescued) اتحطت في «ملفاتي» كملفات لوحدها');
       }
     }
+    unawaited(_checkOpenedFiles()); // البرنامج اتفتح على صورة/PDF من بره
+    unawaited(_checkUpdate());
+  }
+
+  bool _openingFiles = false;
+
+  /// ملف وصل من بره («فتح باستخدام»/مشاركة): صورة تروح الباتش، وPDF
+  /// البرنامج بيخيّر الموظف يفتحه في الباتش ولا ملف إيصالات.
+  /// اللي كان مفتوح في نفس المكان بيتحفظ في «ملفاتي» الأول.
+  Future<void> _checkOpenedFiles() async {
+    if (_openingFiles || !mounted) return;
+    final paths = await OpenedFiles.takePending();
+    if (paths.isEmpty || !mounted) return;
+    _openingFiles = true;
+    try {
+      final images = paths.where((e) => !OpenedFiles.isPdf(e)).toList();
+      final pdfs = paths.where(OpenedFiles.isPdf).toList();
+      if (images.isNotEmpty) await _importBatchImages(images);
+      if (pdfs.isNotEmpty && mounted) await _importExternalPdfs(pdfs);
+    } finally {
+      _openingFiles = false;
+    }
+    if (mounted) unawaited(_checkOpenedFiles()); // ملف تاني وصل واحنا بنفتح الأول
+  }
+
+  Future<T> _withOpenedProgress<T>(String text, Future<T> Function() fn) async {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          content: Row(children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 16),
+            Expanded(child: Text(text)),
+          ]),
+        ),
+      ),
+    );
+    try {
+      return await fn();
+    } finally {
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
+  }
+
+  void _backToMain() =>
+      Navigator.of(context).popUntil((r) => r.settings.name == 'main' || r.isFirst);
+
+  /// صورة من بره = باتش: صورة واحدة تبقى صورة الباتش، وأكتر من صورة يبقوا
+  /// باتشات جنب بعض (زي «ضيف باتش») وينفع تضيف صورة باتش تانية من جوه.
+  Future<void> _importBatchImages(List<String> paths) async {
+    List<String> imgs;
+    try {
+      imgs = await _withOpenedProgress(
+          'بنفتح الصورة في الباتش…', () => OpenedFiles.imagesToBatchImages(paths));
+    } catch (e) {
+      if (mounted) snack(context, 'تعذر فتح الصورة في الباتش: ${errText(e)} (الملف في «ملفاتي»)');
+      return;
+    }
+    await _openBatchImages(imgs);
+  }
+
+  /// فتح صور باتش محفوظة جاهزة: اللي كان مفتوح يروح «ملفاتي» الأول،
+  /// صورة واحدة تبقى صورة الباتش وأكتر يبقوا باتشات جنب بعض.
+  Future<void> _openBatchImages(List<String> imgs) async {
+    if (!mounted || imgs.isEmpty) return;
+    _backToMain();
+    await Store.stashCurrent(true); // الباتش اللي كان مفتوح يروح «ملفاتي»
+    if (imgs.length == 1) {
+      await Store.setBatchImg(imgs.single, fresh: true);
+    } else {
+      final t = await receiptTag(1000, widget.session, batch: true);
+      final (comp, _) =
+          await buildBatchComposite(imgs, tagRatio: t.w <= 0 ? 0.3 : t.h / t.w);
+      await Store.setBatchParts(imgs);
+      await Store.setBatchComposite(comp);
+      final pr = await SharedPreferences.getInstance();
+      for (final k in ['bi_count', 'bi_pi', 'bi_col', 'bi_total', ...kBatchTypedKeys]) {
+        await pr.remove(k); // باتش جديد: الأرقام بتتقرا من جديد
+      }
+    }
+    if (!mounted) return;
+    snack(context, imgs.length == 1
+        ? 'الصورة اتفتحت في الباتش'
+        : '${imgs.length} صور اتفتحوا في الباتش');
+    await _open(BatchScreen(session: widget.session));
+  }
+
+  /// PDF وصل من بره («فتح باستخدام»/مشاركة) أو من زرار الفولدر: البرنامج
+  /// بيخيّر الموظف يفتحه في الباتش ولا ملف إيصالات. الإلغاء بيحفظ نسخة
+  /// الملف في «ملفاتي» ومفيش حاجة بتتمسح.
+  Future<void> _importExternalPdfs(List<String> paths) async {
+    final toBatch = await showDialog<bool>(
+      context: context,
+      builder: (c) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تفتح ملف PDF فين؟'),
+          content: const Text('اختار المكان اللي هيتفتح فيه الملف للتعديل.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c), child: const Text('إلغاء')),
+            TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('ملف إيصالات')),
+            FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('الباتش')),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (toBatch == null) {
+      for (final p in paths) {
+        await OpenedFiles.archiveCopy(p);
+      }
+      if (mounted) snack(context, 'الملف اتحفظ في «ملفاتي»');
+      _reload();
+      return;
+    }
+    if (!toBatch) {
+      await _importReceiptPdfs(paths);
+      return;
+    }
+    List<String> imgs;
+    try {
+      imgs = await _withOpenedProgress('بنفتح ملف PDF في الباتش…',
+          () => OpenedFiles.pdfPagesToBatchImages(paths));
+    } catch (e) {
+      if (mounted) {
+        snack(context, 'تعذر فتح ملف PDF: ${errText(e)} (الملف في «ملفاتي»)');
+      }
+      return;
+    }
+    await _openBatchImages(imgs);
+  }
+
+  /// PDF من بره = ملف إيصالات: كل صفحة فيه تبقى صفحة في ملف الإيصالات،
+  /// وينفع تضيف/تمسح إيصال من جوه بعد ما يفتح.
+  Future<void> _importReceiptPdfs(List<String> paths) async {
+    List<String> pages;
+    try {
+      pages = await _withOpenedProgress(
+          'بنفتح ملف PDF في الإيصالات…', () => OpenedFiles.pdfPagesToReceiptImages(paths));
+    } catch (e) {
+      if (mounted) {
+        snack(context, 'تعذر فتح ملف PDF: ${errText(e)} (الملف في «ملفاتي»)');
+      }
+      return;
+    }
+    if (!mounted || pages.isEmpty) return;
+    _backToMain();
+    await Store.stashCurrent(false); // الإيصالات اللي كانت مفتوحة تروح «ملفاتي»
+    for (final pg in pages) {
+      await Store.addToDraft(pg);
+    }
+    if (!mounted) return;
+    snack(context, 'ملف الإيصالات اتفتح (${pages.length} صفحة)');
+    await _open(ReceiptsScreen(session: widget.session));
   }
 
   Future<void> _reload() async {
+    if (await Store.refreshPdfForAccount(widget.session) && mounted) {
+      snack(context, 'ملف PDF الإيصالات اتعمل تاني بالبيانات الجديدة');
+    }
     final d = await Store.draft();
     final f = await Store.pdf();
     final bi = await Store.batchImg();
@@ -5991,6 +8948,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       batchSentAt = bs;
       receiptsSentAt = rs;
     });
+    // لو في تحديث مستني وكنا وسط شغل، بيظهر لما نرجع للرئيسية
+    unawaited(AppUpdate.maybeOffer(context, busy: busy));
   }
 
   String _savedKind(String path) {
@@ -6032,6 +8991,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 context,
                 MaterialPageRoute(builder: (_) => ZoomPage(child: Image.file(File(path))))),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          _editMark(busy ? null : () => _editSavedFile(path)),
           IconButton(
               tooltip: 'مشاركة',
               icon: const Icon(Icons.share_rounded),
@@ -6093,6 +9053,72 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     await _open(ReceiptsScreen(session: widget.session));
   }
 
+  /// علامة التعديل اللي جنب كل ملف في «ملفاتي» (نفس شكل الشاشة، زرار بس).
+  Widget _editMark(VoidCallback? onPressed) => IconButton(
+      tooltip: 'تعديل', icon: const Icon(Icons.edit_rounded), onPressed: onPressed);
+
+  /// نسخة مؤقتة من ملف في «ملفاتي» عشان يتفتح للتعديل والأصل يفضل مكانه.
+  Future<String> _copyForEdit(String path) async {
+    final base = path.split('/').last;
+    final dst =
+        '${(await Store.dir()).path}/opened_${DateTime.now().microsecondsSinceEpoch}_$base';
+    await File(path).copy(dst);
+    return dst;
+  }
+
+  /// تعديل ملف محفوظ في «ملفاتي»: PDF يروح ملف الإيصالات، وصورة تروح الباتش.
+  Future<void> _editSavedFile(String path) async {
+    if (busy || _openingFiles) return;
+    final copy = await _copyForEdit(path);
+    if (!mounted) return;
+    if (OpenedFiles.isPdf(path)) {
+      await _importReceiptPdfs([copy]);
+    } else {
+      await _importBatchImages([copy]);
+    }
+  }
+
+  /// تعديل ملف PDF الحالي: لو صوره هي اللي مفتوحة نفتح الإيصالات زي ما هي،
+  /// ولو لأ صفحاته بتتفتح ملف إيصالات للتعديل (واللي كان مفتوح يروح «ملفاتي»).
+  Future<void> _editCurrentPdf() async {
+    final f = pdf;
+    if (f == null || busy || _openingFiles) return;
+    final used = await Store.pdfImgs();
+    final same = draft.isNotEmpty &&
+        used.length == draft.length &&
+        [for (var i = 0; i < draft.length; i++) used[i] == draft[i]]
+            .every((e) => e);
+    if (same) {
+      await _editReceipts();
+      return;
+    }
+    final copy = await _copyForEdit(f.file.path);
+    if (!mounted) return;
+    await _importReceiptPdfs([copy]);
+  }
+
+  /// «افتح ملف للتعديل» (زرار الفولدر شمال «ملفاتي»): مختار النظام بيظهر كل تطبيقات
+  /// الجهاز (متصفحات وصور وملفات)، والتمييز بالمكان: صورة تروح الباتش
+  /// وPDF بيخيّر الموظف باتش ولا ملف إيصالات (اللي كان مفتوح يتحفظ في
+  /// «ملفاتي» الأول).
+  Future<void> _pickFileForEdit() async {
+    if (busy || _openingFiles) return;
+    String? picked;
+    try {
+      picked = await OpenedFiles.pickFile();
+    } catch (e, st) {
+      AppLog.e('main.pickFileForEdit', e, st);
+      if (mounted) snack(context, 'تعذر فتح اختيار الملف');
+      return;
+    }
+    if (picked == null || !mounted) return;
+    if (OpenedFiles.isPdf(picked)) {
+      await _importExternalPdfs([picked]);
+    } else {
+      await _importBatchImages([picked]);
+    }
+  }
+
   /// فتح باتش/إيصالات قديمة من "ملفاتي" للتعديل أو إعادة الإرسال.
   Future<void> _openSaved(bool batch, int i) async {
     if (_opening) return;
@@ -6108,7 +9134,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         context,
         batch ? 'مسح الباتش ده؟' : 'مسح الإيصالات دي؟',
         batch
-            ? 'الباتش ده هيروح سلة المحذوفات، وتقدر ترجّعه خلال ٧ أيام.'
+            ? 'الباتش وصورة السيستم بتاعته هيروحوا سلة المحذوفات، وتقدر ترجّعهم خلال ٧ أيام.'
             : 'الصور والـ PDF بتوعها هيروحوا سلة المحذوفات، وتقدر ترجّعهم خلال ٧ أيام.',
         yes: 'امسح',
         no: 'إلغاء')) {
@@ -6158,10 +9184,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         title: Text(title),
         subtitle: Text('$when - اضغط للتعديل'),
         onTap: busy ? null : () => _openSaved(batch, i),
-        trailing: IconButton(
-            tooltip: 'مسح',
-            icon: const Icon(Icons.delete_rounded, color: Colors.red),
-            onPressed: busy ? null : () => _trashSaved(batch, i)),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          _editMark(busy ? null : () => _openSaved(batch, i)),
+          IconButton(
+              tooltip: 'مسح',
+              icon: const Icon(Icons.delete_rounded, color: Colors.red),
+              onPressed: busy ? null : () => _trashSaved(batch, i)),
+        ]),
       ),
     );
   }
@@ -6211,6 +9240,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _sendPdf() async {
+    if (await Store.refreshPdfForAccount(widget.session)) await _reload();
     final f = pdf;
     if (f == null) return;
     final used = <String>[];
@@ -6350,7 +9380,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final s = widget.session;
-    final unitLine = s.unitName;
+    final unitLine = s.building == null ? s.unit.name : '${s.unit.name} - ${s.building}';
     final pf = pdf;
     final bi = batchImg;
     return Scaffold(
@@ -6384,6 +9414,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         // شاشة قصيرة: الجزء الثابت بيصغّر (مضغوط) بدل ما كله يتحرك، عشان «ملفاتي» تفضل ظاهرة.
         final compact = bc.maxHeight < 700;
         final top = <Widget>[
+        updBannerWidget(),
         if (busy) const LinearProgressIndicator(),
         Container(
           padding: EdgeInsets.all(compact ? 9 : 14),
@@ -6445,18 +9476,26 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             title: const Text('سكانر', style: TextStyle(fontWeight: FontWeight.bold)),
             subtitle: const Text('مستند أو بطاقة وش وضهر، تصدير PDF أو صور'),
             onTap: () async {
-              // كل ضغطة = مستند جديد فاضي. القديم بيفضل في «ملفاتي» لحد ما تمسحه بإيدك.
-              await _open(ScannerHome(startNew: true, session: widget.session));
+              // الضغطة بتفتح رئيسية السكانر (بحث + أدوات + «الأخيرة»). القديم بيفضل لحد ما تمسحه بإيدك.
+              await _open(ScannerHome(session: widget.session));
               if (mounted) _reload();
             },
           ),
         ),
         ];
         final files = <Widget>[
-        if (draft.isNotEmpty || pf != null || bi != null || saved.isNotEmpty || scanCount > 0 || savedB.isNotEmpty || savedR.isNotEmpty || trashN > 0) ...[
-          const SizedBox(height: 24),
+        const SizedBox(height: 24),
+        Row(children: [
           const Text('ملفاتي',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const Spacer(),
+          IconButton(
+            tooltip: 'افتح ملف للتعديل',
+            icon: const Icon(Icons.folder_open_rounded),
+            onPressed: busy ? null : _pickFileForEdit,
+          ),
+        ]),
+        if (draft.isNotEmpty || pf != null || bi != null || saved.isNotEmpty || scanCount > 0 || savedB.isNotEmpty || savedR.isNotEmpty || trashN > 0) ...[
           const SizedBox(height: 8),
           if (bi != null)
             Card(
@@ -6473,6 +9512,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     : 'اتبعت ✓ ${_when(batchSentAt!)} - اضغط للتعديل'),
                 onTap: () => _open(BatchScreen(session: s)),
                 trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  _editMark(busy ? null : () => _open(BatchScreen(session: s))),
                   IconButton(
                       tooltip: 'إرسال',
                       icon: const Icon(Icons.send_rounded),
@@ -6498,10 +9538,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     ? 'اضغط للمعاينة أو لتكمل التصوير'
                     : 'اتبعت ✓ ${_when(receiptsSentAt!)} - اضغط للتعديل'),
                 onTap: _editReceipts,
-                trailing: IconButton(
-                    tooltip: 'مسح',
-                    icon: const Icon(Icons.delete_rounded, color: Colors.red),
-                    onPressed: _trashDraft),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  _editMark(busy ? null : _editReceipts),
+                  IconButton(
+                      tooltip: 'مسح',
+                      icon: const Icon(Icons.delete_rounded, color: Colors.red),
+                      onPressed: _trashDraft),
+                ]),
               ),
             ),
           if (pf != null)
@@ -6516,6 +9559,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     : 'اضغط لفتحه'),
                 onTap: _openPdf,
                 trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  _editMark(busy ? null : _editCurrentPdf),
                   IconButton(
                       tooltip: 'إرسال', icon: const Icon(Icons.send_rounded), onPressed: _sendPdf),
                   IconButton(
@@ -6534,9 +9578,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 title: Text('سكانر ($scanCount ${scanCount == 1 ? 'مستند' : 'مستندات'})'),
                 subtitle: const Text('اضغط للفتح'),
                 onTap: () async {
-                  await _open(ScannerHome(session: widget.session));
+                  await _open(ScanDocsScreen(session: widget.session));
                   if (mounted) _reload();
                 },
+                trailing: _editMark(busy
+                    ? null
+                    : () async {
+                        await _open(ScanDocsScreen(session: widget.session));
+                        if (mounted) _reload();
+                      }),
               ),
             ),
           for (final sp in saved) _savedCard(sp),
@@ -6581,10 +9631,23 @@ class _BatchInfoPanel extends StatefulWidget {
   final BatchInfo init;
   final String img;
   final Session session;
-  const _BatchInfoPanel({super.key, required this.init, required this.img, required this.session});
+  final ValueNotifier<bool> sysReady;
+  /// صور الباتشات لوحدها لما يكون في أكتر من باتش (كل صورة بتتقرا لوحدها وبعدين بتتجمع). فاضية = باتش واحد.
+  final List<String> parts;
+  final void Function(List<BatchOcr?> reads)? onPartsRead;
+  const _BatchInfoPanel(
+      {super.key,
+      required this.init,
+      required this.img,
+      required this.session,
+      required this.sysReady,
+      this.parts = const [],
+      this.onPartsRead});
   @override
   State<_BatchInfoPanel> createState() => _BatchInfoPanelState();
 }
+
+final ButtonStyle kSysBtn = OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(0, 38), tapTargetSize: MaterialTapTargetSize.shrinkWrap, visualDensity: VisualDensity.compact);
 
 class _BatchInfoPanelState extends State<_BatchInfoPanel> {
   late final c1 = TextEditingController(); // صورة جديدة: عمرنا ما نملّا عدد قديم
@@ -6594,14 +9657,84 @@ class _BatchInfoPanelState extends State<_BatchInfoPanel> {
       TextEditingController(text: widget.init.collected.isEmpty ? '0' : widget.init.collected);
   late final c4 = TextEditingController(); // صورة جديدة: عمرنا ما نملّا إجمالي قديم
   String? err;
-  bool reading = true, d1 = false, d4 = false, alertsOpen = false;
+  bool reading = true, d1 = false, d4 = false, alertsOpen = false, sysWarnOpen = false;
   String? note;
   List<String> alerts = const [];
+  String? sysImg;
+  bool sysBusy = false;
+  String? sysWarn;
 
   @override
   void initState() {
     super.initState();
+    widget.sysReady.value = false;
     _restoreTyped().whenComplete(_ocr); // الأرقام المحفوظة الأول، وبعدها الـ OCR (مبيكتبش فوقها)
+    Store.systemPhoto().then((s) {
+      if (mounted && s != null) {
+        setState(() => sysImg = s);
+        widget.sysReady.value = true;
+        _checkSysTid(s);
+      }
+    });
+  }
+
+  Future<void> _pickSystem(ImageSource src) async {
+    if (sysBusy) return;
+    setState(() => sysBusy = true);
+    try {
+      // B2: لو أندرويد قفل التطبيق في كاميرا النظام، الصورة بترجع كصورة سيستم (مش باتش جديد)
+      await markPickTarget('system');
+      final XFile? x;
+      try {
+        x = await ImagePicker().pickImage(source: src); // الأصل زي ما اتصور
+      } finally {
+        await clearPickTarget();
+      }
+      if (x == null || !mounted) return;
+      final dest =
+          '${(await Store.dir()).path}/system_${DateTime.now().microsecondsSinceEpoch}.jpg';
+      await File(x.path).copy(dest);
+      await Store.setSystemPhoto(dest);
+      if (mounted) {
+        setState(() {
+          sysImg = dest;
+          sysWarn = null;
+          err = null;
+        });
+        widget.sysReady.value = true;
+        _checkSysTid(dest);
+      }
+    } catch (e) {
+      if (mounted) snack(context, 'حصل خطأ: ${errText(e)}');
+    } finally {
+      if (mounted) setState(() => sysBusy = false);
+    }
+  }
+
+  Future<void> _checkSysTid(String path) async {
+    try {
+      final lines = await _ocrLinesOf(path).timeout(const Duration(seconds: 20));
+      final tids = sysPhotoTids(lines.map((l) => l.text).join('\n'));
+      if (!mounted || sysImg != path) return;
+      final w = sysTidWarning(tids, widget.session.unit, AppData.units);
+      AppLog.i('sys tid read=${tids.join(',')} unit=${widget.session.unit.tid} warn=${w != null}');
+      if (w != null) HapticFeedback.vibrate();
+      unawaited(Store.setSysTidWarn(path, w)); // B8: التنبيه بيتكرر تاني قبل الإرسال
+      setState(() => sysWarn = w);
+    } catch (e) {
+      AppLog.i('sys tid ocr failed: $e');
+      // M2/F9: الفحص مخلصش (مهلة/خطأ): ملاحظة بس، مش تنبيه ومبتوقفش الإرسال
+      if (mounted && sysImg == path && sysWarn == null) {
+        setState(() => sysWarn = kSysTidUnread);
+      }
+    }
+  }
+
+  void _previewSystem() {
+    final s = sysImg;
+    if (s == null) return;
+    Navigator.push(context,
+        MaterialPageRoute(builder: (_) => ZoomPage(child: Image.file(File(s)))));
   }
 
   bool _restored = false;
@@ -6639,7 +9772,51 @@ class _BatchInfoPanelState extends State<_BatchInfoPanel> {
     });
   }
 
+  /// قراءة كل صورة باتش متخزنة بالمسار (المسار بيتغيّر مع أي تعديل، فمفيش قراءة قديمة بتترجع غلط).
+  static final Map<String, BatchOcr> _partReads = {};
+
+  /// أكتر من باتش: كل صورة بتتقرا لوحدها بنفس قراءة الباتش العادية (لو فيها كذا ورقة بتتقسم وتتجمع جواها)،
+  /// وبعدين المجموع. كله أو مفيش: أي باتش مش واضح ← العدد والإجمالي يفضلوا فاضيين.
+  Future<void> _ocrParts() async {
+    final parts = widget.parts;
+    final rs = <BatchOcr?>[];
+    for (final f in parts) {
+      var r = _partReads[f];
+      if (r == null) {
+        try {
+          r = await readBatchInfo(f).timeout(const Duration(seconds: 25));
+          if (_partReads.length > 40) _partReads.remove(_partReads.keys.first);
+          _partReads[f] = r;
+        } catch (e) {
+          AppLog.i('batch part ocr failed: $e');
+        }
+      }
+      rs.add(r);
+      if (!mounted) return;
+    }
+    final m = combineBatchPhotos(rs);
+    final ws = <String>[
+      ...groupPartWarnings([for (final r in rs) r == null ? const <String>[] : batchOcrWarnings(r, widget.session)]),
+      ...batchMergeWarnings(rs),
+    ];
+    AppLog.i('batch parts ocr ${parts.length} photos ${m.slips} slips ${m.count} / ${m.total} unclear=${m.unclear}');
+    if (ws.isNotEmpty) HapticFeedback.vibrate();
+    widget.onPartsRead?.call(rs);
+    setState(() {
+      reading = false;
+      alerts = ws;
+      if (!d1) c1.text = m.count ?? '';
+      if (!d4) c4.text = m.total ?? '';
+      note = batchMergeNote(m);
+      if (_restored) {
+        note = 'الأرقام اللي كتبتها قبل كده اترجعت. راجعها قبل الإرسال'
+            '${m.count != null ? ' (المجموع المقروء من الباتشات: ${m.count} معاملة - ${m.total})' : ''}';
+      }
+    });
+  }
+
   Future<void> _ocr() async {
+    if (widget.parts.length >= 2) return _ocrParts();
     BatchOcr? r;
     try {
       r = await readBatchInfo(widget.img).timeout(const Duration(seconds: 25));
@@ -6685,6 +9862,10 @@ class _BatchInfoPanelState extends State<_BatchInfoPanel> {
 
   /// نفس تحققات الشاشة القديمة بالظبط. بيرجّع null لو في خطأ (والرسالة بتظهر) أو المستخدم ما كملش.
   Future<BatchInfo?> submit() async {
+    if (sysImg == null) {
+      setState(() => err = 'صوّر أو اختار صورة السيستم الأول');
+      return null;
+    }
     final count = _digits(c1.text), pi = _digits(c2.text);
     final col = _digits(c3.text), tot = _digits(c4.text);
     bool isInt(String s) => RegExp(r'^\d+$').hasMatch(s);
@@ -6793,6 +9974,31 @@ class _BatchInfoPanelState extends State<_BatchInfoPanel> {
             _f(c2, 'القروش الفاصلة', selectAll: true, onEdit: _saveSoon),
             _f(c3, 'المعاملات المجمعة', selectAll: true, onEdit: _saveSoon),
           ]),
+          // أزرار السيستم (صوّر / معرض / معاينة) بقت زرار واحد «السيستم» في الصف اللي تحت جنب «ضيف باتش»
+          if (sysWarn != null)
+            InkWell(
+              onTap: () => setState(() => sysWarnOpen = !sysWarnOpen),
+              child: Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.orange.withAlpha(30),
+                  border: Border.all(color: Colors.orange.withAlpha(190)),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 17),
+                  const SizedBox(width: 6),
+                  Expanded(
+                      child: Text(sysWarn!,
+                          maxLines: sysWarnOpen ? null : 2,
+                          overflow: sysWarnOpen ? null : TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+                  Text(sysWarnOpen ? '▴' : '▾', style: const TextStyle(fontSize: 12)),
+                ]),
+              ),
+            ),
           if (err != null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -6819,6 +10025,8 @@ class _BatchScreenState extends State<BatchScreen> {
   bool noTag = false; // الصورة دي من غير ورقة بيانات
   bool kept = false; // الصورة دي محفوظة للأرشيف بعد الإرسال
   final _panelKey = GlobalKey<_BatchInfoPanelState>();
+  bool _keepSys = false; // B7: الموظف اختار يعيد ورقة الباتش بس ويسيب صورة السيستم
+  final _sysReady = ValueNotifier<bool>(false);
   final _viewTc = TransformationController(); // تكبير عرض الصورة بس (مش بيأثر على الملف المبعوت)
   BatchInfo? _binit;
 
@@ -6855,13 +10063,25 @@ class _BatchScreenState extends State<BatchScreen> {
   }
 
   Future<void> _init() async {
+    // B2: صورة سيستم رجعت بعد ما أندرويد قفل التطبيق في الكاميرا: بتتحط صورة سيستم للباتش الحالي
+    final lostSys = await takeLostPick('system');
+    if (lostSys != null) {
+      try {
+        final dest = '${(await Store.dir()).path}/system_${DateTime.now().microsecondsSinceEpoch}.jpg';
+        await File(lostSys).copy(dest);
+        await Store.setSystemPhoto(dest);
+        if (mounted) snack(context, 'صورة السيستم رجعت بعد ما التطبيق اتقفل');
+      } catch (e, st) {
+        AppLog.e('batch.lostSystem', e, st);
+      }
+    }
     final lost = await takeLostPick('batch');
     if (lost != null && mounted) {
       try {
         final path = await persistImage(
             lost, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
             filter: ScanFilter.adaptive, profile: ImageQualityProfile.batch);
-        await Store.setBatchImg(path, fresh: true);
+        await Store.setBatchImg(path, fresh: true, keepSystem: _keepSys);
         await _show(path);
         _lastScanManual = true;
         if (mounted && img != null) await _edit(tab: 2);
@@ -6873,7 +10093,24 @@ class _BatchScreenState extends State<BatchScreen> {
     final cur = await Store.batchImg();
     if (!mounted) return;
     if (cur != null && !widget.fresh) {
-      await _show(cur);
+      final ps = await Store.batchParts();
+      if (ps.length >= 2) {
+        parts = ps;
+        await _show(cur);
+      } else {
+        if (ps.isNotEmpty) await Store.setBatchParts(const []);
+        await _show(cur);
+      }
+      // صورة «ضيف باتش» من المعرض رجعت بعد ما أندرويد قفل التطبيق
+      final lostAdd = await takeLostPick('batchadd');
+      if (lostAdd != null && mounted && img != null) {
+        final saved = await _persistPart(lostAdd);
+        if (saved != null && mounted) {
+          _lastScanManual = true;
+          final out = await _editPart(saved, tab: 2);
+          if (out != null && out != kRetake && mounted) await _addPartPath(out);
+        }
+      }
     } else {
       _capture();
     }
@@ -6932,7 +10169,7 @@ class _BatchScreenState extends State<BatchScreen> {
           src, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
           filter: ScanFilter.adaptive, applyNow: false,
           profile: ImageQualityProfile.batch);
-      await Store.setBatchImg(path, fresh: true);
+      await Store.setBatchImg(path, fresh: true, keepSystem: _keepSys);
       await _show(path);
       unawaited(qualityWarning(path).then((warn) {
         if (warn != null && mounted) snack(context, warn);
@@ -6954,7 +10191,7 @@ class _BatchScreenState extends State<BatchScreen> {
           src, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
           filter: ScanFilter.adaptive, applyNow: false, keepOriginal: keepOriginal,
           profile: ImageQualityProfile.batch);
-      await Store.setBatchImg(path, fresh: true);
+      await Store.setBatchImg(path, fresh: true, keepSystem: _keepSys);
       return path;
     } catch (e) {
       if (mounted) snack(context, 'حصل خطأ: ${errText(e)}');
@@ -6986,6 +10223,20 @@ class _BatchScreenState extends State<BatchScreen> {
   }
 
   /// كاميرا التطبيق: صورة واحدة بس، بعدها شاشة التعديل علطول (من غير عداد).
+  /// B7: لو فيه باتش وصورة سيستم ولسه متبعتش، نسأل: نصوّر الورقة بس ونسيب صورة السيستم؟
+  Future<void> _retake(Future<void> Function() go) async {
+    var keep = false;
+    if (img != null && await Store.batchSentAt() == null && await Store.systemPhoto() != null) {
+      if (!mounted) return;
+      keep = await askYesNo(context, 'صورة السيستم',
+          'تحتفظ بصورة السيستم الحالية وتعيد تصوير ورقة الباتش بس؟',
+          yes: 'احتفظ بيها', no: 'صورة سيستم جديدة');
+    }
+    _keepSys = keep;
+    if (!mounted) return;
+    await go();
+  }
+
   Future<void> _capture() async {
     final engine = await Store.scanEngine();
     final perf = await Store.perfMode();
@@ -7086,6 +10337,382 @@ class _BatchScreenState extends State<BatchScreen> {
     if (mounted && img == null) Navigator.pop(context);
   }
 
+
+  // =================== باتشات كتير في صورة واحدة ===================
+  /// صور الباتشات لوحدها (بالترتيب) لما يكون في أكتر من باتش. فاضية = باتش واحد (الشاشة زي الأول بالظبط).
+  List<String> parts = [];
+  List<BatchOcr?> _partOcr = const [];
+
+  double get _tagRatio {
+    final t = tag;
+    return t == null || t.w <= 0 ? 0.3 : t.h / t.w;
+  }
+
+  /// نتيجة قراءة كل باتش (من اللوحة): للكروت، وللترتيب التلقائي برقم الباتش.
+  void _onPartsRead(List<BatchOcr?> rs) {
+    if (!mounted || rs.length != parts.length) return;
+    setState(() => _partOcr = rs);
+    unawaited(() async {
+      if (await Store.batchPartsManual() || busy || !mounted) return;
+      final ord = batchMergeOrder(rs);
+      if (ord == null) return;
+      var same = true;
+      for (var i = 0; i < ord.length; i++) {
+        if (ord[i] != i) same = false;
+      }
+      if (same) return;
+      final cur = List.of(parts);
+      if (cur.length != ord.length) return;
+      await _applyParts([for (final i in ord) cur[i]]);
+    }());
+  }
+
+  /// بيحفظ القايمة: باتش واحد ← صورته هي صورة الباتش، أكتر ← صورة مجمّعة جديدة.
+  Future<bool> _applyParts(List<String> list, {bool? manualOrder}) async {
+    if (list.isEmpty) return false;
+    setState(() => busy = true);
+    Store.working++;
+    try {
+      await _flushPos();
+      if (list.length < 2) {
+        final one = list.single;
+        await Store.setBatchParts(const []);
+        await Store.setBatchComposite(one);
+        parts = [];
+        _partOcr = const [];
+        await _show(one);
+      } else {
+        final sp = await SharedPreferences.getInstance();
+        final hadWhole = img != null && sp.getString('batchWholeEdit') == img;
+        final (comp, _) = await buildBatchComposite(list, tagRatio: _tagRatio);
+        if (hadWhole) {
+          await sp.remove('batchWholeEdit');
+          if (mounted) snack(context, 'الصورة اتعملت من جديد بالباتشات — ظبط «اظبط الصورة» اتشال، اعمله تاني لو محتاج');
+        }
+        if (noTag) await Store.setNoTag(comp, true);
+        await Store.setBatchParts(list, manualOrder: manualOrder);
+        await Store.setBatchComposite(comp);
+        parts = List.of(list);
+        _partOcr = const [];
+        await _show(comp);
+      }
+      return true;
+    } catch (e) {
+      if (mounted) snack(context, 'تعذر دمج الباتشات: ${errText(e)}');
+      return false;
+    } finally {
+      Store.working--;
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  /// صورة باتش جديدة (من الكاميرا أو المعرض) بتتحفظ بنفس إعدادات صورة الباتش (من غير ما تبقى صورة الباتش الحالية).
+  Future<String?> _persistPart(String src, {bool keepOriginal = false}) async {
+    try {
+      return await persistImage(src, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
+          filter: ScanFilter.adaptive, applyNow: false, keepOriginal: keepOriginal,
+          profile: ImageQualityProfile.batch);
+    } catch (e) {
+      if (mounted) snack(context, 'حصل خطأ: ${errText(e)}');
+      return null;
+    }
+  }
+
+  /// نفس شاشة التعديل (القص والفلتر) بتاعة صورة الباتش. بيرجّع الصورة بعد التعديل،
+  /// أو kRetake، أو null لو الموظف خرج (صورة جديدة: بيتطبق عليها الفلتر وتتاخد زي ما هي).
+  Future<String?> _editPart(String path, {int tab = 2, bool fromCam = false, bool isNew = true}) async {
+    final out = await Navigator.push<String>(
+      context,
+      PageRouteBuilder<String>(
+        transitionDuration: const Duration(milliseconds: 110),
+        reverseTransitionDuration: const Duration(milliseconds: 100),
+        pageBuilder: (_, _, _) =>
+            EditorPage(path: path, prefix: 'batch_', initialTab: tab, canRetake: fromCam),
+        transitionsBuilder: (_, a, _, child) => FadeTransition(opacity: a, child: child),
+      ),
+    );
+    if (out == kRetake) return kRetake;
+    if (out == null) {
+      if (!isNew) return null;
+      await _ensureBatchFiltered(path);
+      return path;
+    }
+    if (out != path && isNew) await Store.del(path); // نسخة مؤقتة لسه محدش شافها
+    return out;
+  }
+
+  /// صورة باتش جديدة كاملة: تصوير/معرض ← القص والفلتر. null = اتلغى.
+  Future<String?> _newPart(bool camera) async {
+    while (mounted) {
+      String? raw;
+      var manual = true, keepOrig = false;
+      if (camera) {
+        final engine = await Store.scanEngine();
+        final perf = await Store.perfMode();
+        if (!mounted) return null;
+        if (engine >= 1 && !_scannerFailed && perf != PerfMode.lite) {
+          final paths = await scanImages(context, 1, camFallback: true);
+          if (paths.isNotEmpty) {
+            raw = paths.first;
+            manual = _lastScanManual;
+            keepOrig = !manual;
+          } else if (!_scannerFailed) {
+            return null;
+          }
+        }
+        if (raw == null) {
+          if (!mounted || !await ensureCamera(context) || !mounted) return null;
+          String? shot;
+          await Navigator.push<void>(
+            context,
+            MaterialPageRoute(
+              builder: (_) => A2RCameraScreen(
+                title: 'باتش تاني',
+                single: true,
+                onShot: (p) async {
+                  shot = await _persistPart(p);
+                  return shot == null ? null : const A2RCamState(close: true);
+                },
+              ),
+            ),
+          );
+          if (shot == null || !mounted) return null;
+          _lastScanManual = true;
+          final out = await _editPart(shot!, tab: 2, fromCam: true);
+          if (out == kRetake) {
+            await Store.del(shot!);
+            continue;
+          }
+          return out;
+        }
+      } else {
+        XFile? x;
+        await markPickTarget('batchadd');
+        try {
+          x = await ImagePicker().pickImage(source: ImageSource.gallery);
+        } catch (e, st) {
+          AppLog.e('batch.addGallery', e, st);
+          if (mounted) snack(context, 'تعذر فتح المعرض');
+          return null;
+        } finally {
+          await clearPickTarget();
+        }
+        if (x == null || !mounted) return null;
+        raw = x.path;
+      }
+      final saved = await _persistPart(raw, keepOriginal: keepOrig);
+      if (saved == null || !mounted) return null;
+      _lastScanManual = manual;
+      final out = await _editPart(saved, tab: camera && !manual ? 2 : (camera ? 0 : 2), fromCam: camera);
+      if (out == kRetake) {
+        await Store.del(saved);
+        continue;
+      }
+      return out;
+    }
+    return null;
+  }
+
+  /// «ضيف باتش»: الباتش التاني بيعدي على القص والفلتر وبعدين بيظهر جنب الأول في نفس الصورة.
+  Future<void> _addBatch(bool camera) async {
+    if (img == null) {
+      await _retake(camera ? _capture : _gallery); // لسه مفيش باتش: نفس التصوير العادي
+      return;
+    }
+    final np = await _newPart(camera);
+    if (np == null || !mounted) return;
+    await _addPartPath(np);
+  }
+
+  Future<void> _addPartPath(String np) async {
+    final base = parts.length >= 2 ? List.of(parts) : <String>[img!];
+    final ok = await _applyParts([...base, np]);
+    if (ok && mounted) {
+      unawaited(qualityWarning(np).then((w) {
+        if (w != null && mounted) snack(context, 'الباتش ${parts.length}: $w');
+      }));
+    } else if (!ok) {
+      await Store.archivePath(np); // الصورة متضيعش
+    }
+  }
+
+  /// باتش واحد: «صوّر تاني» بيبدّل الصورة زي زرار الكاميرا/المعرض القديم بالظبط.
+  Future<void> _replaceSingle() async {
+    final src = await _askSource('صوّر الباتش تاني');
+    if (src == null || !mounted) return;
+    await _retake(src ? _capture : _gallery);
+  }
+
+  Future<bool?> _askSource(String title) => showModalBottomSheet<bool>(
+        context: context,
+        showDragHandle: true,
+        builder: (c) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: SafeArea(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+              ListTile(
+                  leading: const Icon(Icons.photo_camera_rounded),
+                  title: const Text('الكاميرا'),
+                  onTap: () => Navigator.pop(c, true)),
+              ListTile(
+                  leading: const Icon(Icons.photo_library_rounded),
+                  title: const Text('المعرض'),
+                  onTap: () => Navigator.pop(c, false)),
+            ]),
+          ),
+        ),
+      );
+
+  String _partNo(int i) {
+    final r = i < _partOcr.length ? _partOcr[i] : null;
+    return r == null || r.batchNos.isEmpty ? '' : r.batchNos.join(' + ');
+  }
+
+  /// قايمة الباتش: صوّر تاني / بدّل من المعرض / تعديل / حرّك / شيل.
+  Future<void> _partMenu(int i) async {
+    final n = parts.length;
+    final no = _partNo(i);
+    final act = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('باتش ${i + 1}${no.isEmpty ? '' : ' • $no'}', style: const TextStyle(fontWeight: FontWeight.bold)),
+            ListTile(leading: const Icon(Icons.photo_camera_rounded), title: const Text('صوّر تاني'), onTap: () => Navigator.pop(c, 'cam')),
+            ListTile(leading: const Icon(Icons.photo_library_rounded), title: const Text('بدّل من المعرض'), onTap: () => Navigator.pop(c, 'gal')),
+            ListTile(leading: const Icon(Icons.crop_rounded), title: const Text('تعديل (قص وفلتر)'), onTap: () => Navigator.pop(c, 'edit')),
+            if (i > 0)
+              ListTile(leading: const Icon(Icons.arrow_back_rounded), title: const Text('حرّكه قبل اللي قبله'), onTap: () => Navigator.pop(c, 'prev')),
+            if (i < n - 1)
+              ListTile(leading: const Icon(Icons.arrow_forward_rounded), title: const Text('حرّكه بعد اللي بعده'), onTap: () => Navigator.pop(c, 'next')),
+            ListTile(
+                leading: const Icon(Icons.close_rounded, color: Colors.redAccent),
+                title: const Text('شيل الباتش ده', style: TextStyle(color: Colors.redAccent)),
+                onTap: () => Navigator.pop(c, 'del')),
+          ]),
+        ),
+      ),
+    );
+    if (act == null || !mounted || i >= parts.length) return;
+    final cur = List.of(parts);
+    switch (act) {
+      case 'cam':
+      case 'gal':
+        final np = await _newPart(act == 'cam');
+        if (np == null || !mounted) return;
+        final old = cur[i];
+        cur[i] = np;
+        if (await _applyParts(cur)) {
+          await Store.archivePath(old); // القديمة للأرشيف (المسح يدوي بس)
+        } else {
+          await Store.archivePath(np);
+        }
+      case 'edit':
+        final old = cur[i];
+        final out = await _editPart(old, tab: 0, isNew: false);
+        if (out == null || out == kRetake || out == old || !mounted) return;
+        cur[i] = out;
+        if (await _applyParts(cur)) {
+          await Store.del(old); // نفس اللي بيحصل في تعديل صورة الباتش العادية
+        }
+      case 'prev':
+      case 'next':
+        final j = act == 'prev' ? i - 1 : i + 1;
+        final t = cur[i];
+        cur[i] = cur[j];
+        cur[j] = t;
+        await _applyParts(cur, manualOrder: true);
+      case 'del':
+        final go = await askYesNo(context, 'شيل الباتش؟',
+            'باتش ${i + 1}${no.isEmpty ? '' : ' (رقم $no)'} هيتشال من الصورة (صورته بتروح الأرشيف).',
+            yes: 'شيله', no: 'لا');
+        if (!go || !mounted) return;
+        final old = cur.removeAt(i);
+        if (await _applyParts(cur)) await Store.archivePath(old);
+    }
+  }
+
+  /// شريط الباتشات تحت الصورة: بيظهر بس لما يبقى في أكتر من باتش.
+  Widget _partsStrip() {
+    final cs = Theme.of(context).colorScheme;
+    Widget card(int i) {
+      final r = i < _partOcr.length ? _partOcr[i] : null;
+      final read = _partOcr.length == parts.length;
+      final no = _partNo(i);
+      final ok = r != null && r.count != null && r.total != null && r.missing == 0;
+      return Padding(
+        padding: const EdgeInsets.only(left: 8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: busy ? null : () => _partMenu(i),
+          child: Container(
+            width: 118,
+            padding: const EdgeInsets.all(5),
+            decoration: BoxDecoration(
+              border: Border.all(color: cs.primary.withAlpha(170), width: 1.4),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: Image.file(File(parts[i]),
+                    height: 46, width: 40, fit: BoxFit.cover, alignment: Alignment.topCenter, cacheWidth: 120,
+                    errorBuilder: (_, _, _) => const SizedBox(height: 46, width: 40)),
+              ),
+              const SizedBox(height: 2),
+              Text('باتش ${i + 1}${no.isEmpty ? '' : ' • $no'}',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+              Text(
+                  !read
+                      ? 'بيقرا...'
+                      : ok
+                          ? '${r.count} • ${r.total} ✓'
+                          : 'مش واضح',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: !read ? Colors.grey : (ok ? Colors.green : Colors.orange))),
+            ]),
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: 92,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(4, 2, 12, 6),
+        children: [
+          for (var i = 0; i < parts.length; i++) card(i),
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: busy
+                ? null
+                : () async {
+                    final src = await _askSource('ضيف باتش تاني');
+                    if (src != null && mounted) await _addBatch(src);
+                  },
+            child: Container(
+              width: 92,
+              decoration: BoxDecoration(
+                border: Border.all(color: cs.primary.withAlpha(150), width: 1.2, style: BorderStyle.solid),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Icon(Icons.add_rounded, color: cs.primary),
+                Text('باتش تاني', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: cs.primary)),
+              ]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Timer? _saveT;
 
   void _set(TagPos p) {
@@ -7118,6 +10745,7 @@ class _BatchScreenState extends State<BatchScreen> {
       if (path != null && p != null && a != null) Store.saveBatchPos(path, p, a);
     }
     _viewTc.dispose();
+    _sysReady.dispose();
     super.dispose();
   }
 
@@ -7142,7 +10770,7 @@ class _BatchScreenState extends State<BatchScreen> {
           x.path, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
           filter: ScanFilter.adaptive, applyNow: false,
           profile: ImageQualityProfile.batch);
-      await Store.setBatchImg(path, fresh: true);
+      await Store.setBatchImg(path, fresh: true, keepSystem: _keepSys);
       await _show(path);
     } catch (e) {
       if (mounted) snack(context, 'حصل خطأ: ${errText(e)}');
@@ -7161,24 +10789,42 @@ class _BatchScreenState extends State<BatchScreen> {
   }
 
   /// تعديل: قص بزوايا حرة وتدوير وفلاتر للصورة الحالية.
-  Future<bool> _edit({int tab = 0, bool fromCam = false, String? path}) async {
+  Future<bool> _edit(
+      {int tab = 0,
+      bool fromCam = false,
+      String? path,
+      TagPos? keepPos,
+      bool tagPv = false,
+      List<String> scopes = const []}) async {
     final cur = path ?? img;
     if (cur == null) return false;
+    final pv = tagPv && !noTag && tag != null && (path == null || path == img) ? tag : null;
     final out = await Navigator.push<String>(
       context,
       PageRouteBuilder<String>(
         transitionDuration: const Duration(milliseconds: 110),
         reverseTransitionDuration: const Duration(milliseconds: 100),
-        pageBuilder: (_, __, ___) =>
-            EditorPage(path: cur, prefix: 'batch_', initialTab: tab, canRetake: fromCam),
+        pageBuilder: (_, __, ___) => EditorPage(
+            path: cur,
+            prefix: 'batch_',
+            initialTab: tab,
+            canRetake: fromCam,
+            tagPreview: pv,
+            tagKeep: keepPos,
+            cropScopes: scopes),
         transitionsBuilder: (_, a, __, child) => FadeTransition(opacity: a, child: child),
       ),
     );
     if (out == kRetake) return true;
+    if (out != null && out.startsWith(kCropScope)) {
+      _scopeAsk = int.tryParse(out.substring(kCropScope.length));
+      return false;
+    }
     if (out == null || !mounted) return false;
     setState(() => busy = true);
     try {
       if (noTag) await Store.setNoTag(out, true); // الاختيار يفضل بعد التعديل
+      if (keepPos != null && await Store.pos(out) == null) await Store.setPosFor(out, keepPos); // الورقة تفضل مكانها
       await Store.setBatchImg(out); // بتمسح القديمة
       await _show(out);
     } catch (e) {
@@ -7208,7 +10854,7 @@ class _BatchScreenState extends State<BatchScreen> {
     }
   }
 
-  /// شريط حجم الورقة ظاهر دايماً تحت أزرار السيستم (نفس تحكم شيت «الورقة»، والسحب/القرصة على الورقة شغالين).
+  /// شريط حجم الورقة ظاهر دايماً تحت الصورة على طول (نفس تحكم شيت «الورقة»، والسحب/القرصة على الورقة شغالين).
   Widget _sizeRow() {
     final p = pos!;
     final pct = (p.s * 100).round();
@@ -7313,6 +10959,164 @@ class _BatchScreenState extends State<BatchScreen> {
     );
   }
 
+  /// الصف اللي فوق «إرسال»: «ضيف باتش» (مليان، مختلف) + «السيستم ▾» + «اظبط الصورة».
+  Widget _actionsRow(bool sysOk) {
+    Widget lbl(IconData i, String t) => Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(i, size: 22),
+          const SizedBox(height: 2),
+          FittedBox(fit: BoxFit.scaleDown, child: Text(t, maxLines: 1, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold))),
+        ]);
+    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(14));
+    const pad = EdgeInsets.symmetric(horizontal: 4, vertical: 6);
+    return SizedBox(
+      height: 62,
+      child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Expanded(
+            child: FilledButton(
+          style: FilledButton.styleFrom(padding: pad, shape: shape),
+          onPressed: busy ? null : _addBatchAsk,
+          child: lbl(Icons.add_circle_rounded, 'ضيف باتش'),
+        )),
+        const SizedBox(width: 8),
+        Expanded(
+            child: OutlinedButton(
+          style: OutlinedButton.styleFrom(padding: pad, shape: shape, side: BorderSide(color: Theme.of(context).colorScheme.primary, width: 1.4)),
+          onPressed: busy ? null : _systemSheet,
+          child: lbl(sysOk ? Icons.check_circle_rounded : Icons.photo_camera_rounded, sysOk ? 'السيستم ✓ ▾' : 'السيستم ▾'),
+        )),
+        const SizedBox(width: 8),
+        Expanded(
+            child: OutlinedButton(
+          style: OutlinedButton.styleFrom(padding: pad, shape: shape, side: BorderSide(color: Theme.of(context).colorScheme.primary, width: 1.4)),
+          onPressed: busy ? null : _adjustWhole,
+          child: lbl(Icons.tune_rounded, 'اظبط الصورة'),
+        )),
+      ]),
+    );
+  }
+
+  /// «ضيف باتش»: الكاميرا ولا المعرض، وبعدها نفس خطوات القص والفلتر.
+  Future<void> _addBatchAsk() async {
+    final src = await _askSource('ضيف باتش');
+    if (src == null || !mounted) return;
+    await _addBatch(src);
+  }
+
+  /// «السيستم»: زرار واحد فيه صوّر / معرض / معاينة (نفس شغل الأزرار القديمة بالظبط).
+  Future<void> _systemSheet() async {
+    final panel = _panelKey.currentState;
+    if (panel == null) return;
+    final has = panel.sysImg != null;
+    final act = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Text('السيستم', style: TextStyle(fontWeight: FontWeight.bold)),
+            ListTile(
+                leading: const Icon(Icons.add_a_photo_rounded),
+                title: Text(has ? 'صوّر السيستم تاني' : 'صوّر السيستم'),
+                onTap: () => Navigator.pop(c, 'cam')),
+            ListTile(
+                leading: const Icon(Icons.photo_library_rounded),
+                title: const Text('من المعرض'),
+                onTap: () => Navigator.pop(c, 'gal')),
+            ListTile(
+                enabled: has,
+                leading: const Icon(Icons.visibility_rounded),
+                title: Text(has ? '✓ معاينة صورة السيستم' : 'معاينة صورة السيستم'),
+                subtitle: has ? null : const Text('لسه مفيش صورة سيستم', style: TextStyle(fontSize: 11.5)),
+                onTap: has ? () => Navigator.pop(c, 'view') : null),
+          ]),
+        ),
+      ),
+    );
+    if (act == null || !mounted) return;
+    final p = _panelKey.currentState;
+    if (p == null) return;
+    switch (act) {
+      case 'cam':
+        await p._pickSystem(ImageSource.camera);
+      case 'gal':
+        await p._pickSystem(ImageSource.gallery);
+      case 'view':
+        p._previewSystem();
+    }
+  }
+
+  /// «اظبط الصورة»: شاشة التعديل (قص الأطراف، لف، فلتر، إضاءة/تباين/حدة، رجوع للأصل) على الصورة كلها.
+  /// باتش واحد = نفس «تعديل». أكتر من باتش = على الصورة المجمّعة كلها مرة واحدة (فلتر واحد لكل الباتشات).
+  Future<void> _adjustWhole() async {
+    if (img == null) return;
+    if (parts.length < 2) {
+      await _edit(tab: 0, tagPv: true);
+      return;
+    }
+    // «الكل» = الصورة المجمّعة كلها، «باتش N» = صورة الباتش ده لوحده (والصورة بتتعمل من جديد).
+    var scope = 0;
+    while (mounted && parts.length >= 2) {
+      _scopeAsk = null;
+      if (scope == 0) {
+        await _adjustMerged();
+      } else {
+        await _adjustPart(scope - 1);
+      }
+      final next = _scopeAsk;
+      _scopeAsk = null;
+      if (next == null || next == scope || next < 0 || next > parts.length) return;
+      scope = next;
+    }
+  }
+
+  int? _scopeAsk; // شاشة التعديل طلبت تروح لـ «الكل» (0) أو «باتش N» (N)
+
+  List<String> get _scopeLabels =>
+      parts.length < 2 ? const [] : ['الكل', for (var i = 0; i < parts.length; i++) 'باتش ${i + 1}'];
+
+  Future<void> _adjustMerged() async {
+    final cur = img;
+    if (cur == null) return;
+    // الصورة المجمّعة متركّبة من صور متفلترة خلاص: بتبدأ من «أصلي» (من غير فلتر تلقائي فوق الفلتر)
+    // ومن غير تحديد تلقائي للورقة (علشان القص مايمسكش باتش واحد بس).
+    if (await Store.editOf(cur) == null) await Store.setEdit(cur, const EditParams());
+    _lastScanManual = false;
+    final keepPos = pos;
+    if (!mounted) return;
+    await _edit(tab: 0, keepPos: keepPos, tagPv: true, scopes: _scopeLabels);
+    if (img != null && img != cur) {
+      (await SharedPreferences.getInstance()).setString('batchWholeEdit', img!);
+    }
+  }
+
+  /// قص/تعديل باتش واحد من «اظبط الصورة» (زي «تعديل» في قايمة الباتش): الباقي زي ما هو والصورة بتتعمل من جديد.
+  Future<void> _adjustPart(int i) async {
+    if (i < 0 || i >= parts.length) return;
+    final old = parts[i];
+    final out = await Navigator.push<String>(
+      context,
+      PageRouteBuilder<String>(
+        transitionDuration: const Duration(milliseconds: 110),
+        reverseTransitionDuration: const Duration(milliseconds: 100),
+        pageBuilder: (_, _, _) => EditorPage(
+            path: old, prefix: 'batch_', initialTab: 0, cropScopes: _scopeLabels, cropScope: i + 1),
+        transitionsBuilder: (_, a, _, child) => FadeTransition(opacity: a, child: child),
+      ),
+    );
+    if (out == null || out == kRetake || out == old || !mounted) return;
+    if (out.startsWith(kCropScope)) {
+      _scopeAsk = int.tryParse(out.substring(kCropScope.length));
+      return;
+    }
+    final cur = List.of(parts);
+    if (i >= cur.length || cur[i] != old) return;
+    cur[i] = out;
+    if (await _applyParts(cur)) {
+      await Store.del(old); // نفس «تعديل» في قايمة الباتش
+    }
+  }
+
   Widget _pill(IconData i, String t, VoidCallback? f) => OutlinedButton.icon(
         onPressed: f,
         icon: Icon(i, size: 16),
@@ -7326,14 +11130,7 @@ class _BatchScreenState extends State<BatchScreen> {
     final ready = img != null && tag != null && pos != null && aspect != null && _binit != null;
     return Scaffold(
       appBar: AppBar(title: const Text('الباتش'), toolbarHeight: 52, actions: [
-        IconButton(
-            tooltip: 'تصوير',
-            icon: const Icon(Icons.add_a_photo_rounded),
-            onPressed: busy ? null : _capture),
-        IconButton(
-            tooltip: 'معرض',
-            icon: const Icon(Icons.photo_library_rounded),
-            onPressed: busy ? null : _gallery),
+        // «ضيف باتش» اتنقل للصف اللي تحت (جنب «السيستم» و«اظبط الصورة»)
         if (img != null)
           IconButton(
               tooltip: 'استخراج النص',
@@ -7347,18 +11144,25 @@ class _BatchScreenState extends State<BatchScreen> {
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-            child: SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: FilledButton.icon(
-                  onPressed: busy ? null : _send,
-                  icon: busy
-                      ? const SizedBox(
-                          width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.send_rounded),
-                  label: const Text('إرسال'),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _sysReady,
+              builder: (_, sysOk, __) => Column(mainAxisSize: MainAxisSize.min, children: [
+                _actionsRow(sysOk),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: FilledButton.icon(
+                    onPressed: busy || !sysOk ? null : _send,
+                    icon: busy
+                        ? const SizedBox(
+                            width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.send_rounded),
+                    label: const Text('إرسال'),
+                  ),
                 ),
-              ),
+              ]),
+            ),
           ),
         ),
       body: !ready
@@ -7367,10 +11171,10 @@ class _BatchScreenState extends State<BatchScreen> {
               // الصورة ثابتة فوق (سحب الورقة مش بيتحوّل لتمرير)، والتمرير للي تحتها بس. الزر ثابت تحت.
               // الصورة بتاخد اللي فاضل بعد ما اللوحة اللي تحتها (الخانات والتحذيرات والتحكم) تاخد مساحتها؛
               // اللوحة بتسكرول بس لو الصورة وصلت لأقل ارتفاع (110). تكبير العرض والتصدير مش متأثرين.
-              const toolbarH = 46.0, minImg = 110.0;
+              const toolbarH = 46.0, minImg = 110.0, sizeRowH = 44.0;
               final total = cons.maxHeight;
               final imgCap = (total * 0.48).clamp(110.0, 420.0).toDouble();
-              final panelMax = math.max(96.0, total - toolbarH - minImg);
+              final panelMax = math.max(96.0, total - toolbarH - minImg - sizeRowH);
               return Column(children: [
                 SizedBox(
                   height: toolbarH,
@@ -7378,8 +11182,12 @@ class _BatchScreenState extends State<BatchScreen> {
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     children: [
-                      _pill(Icons.crop_rounded, 'تعديل', busy ? null : _edit),
-                      const SizedBox(width: 6),
+                      if (parts.length < 2) ...[
+                        _pill(Icons.crop_rounded, 'تعديل', busy ? null : () => _edit(tagPv: true)),
+                        const SizedBox(width: 6),
+                        _pill(Icons.camera_alt_rounded, 'صوّر تاني', busy ? null : _replaceSingle),
+                        const SizedBox(width: 6),
+                      ],
                       ListenableBuilder(
                         listenable: _viewTc,
                         builder: (_, __) {
@@ -7419,20 +11227,26 @@ class _BatchScreenState extends State<BatchScreen> {
                   ),
                 )),
                 )),
+                // شريط «الورقة» (إظهار + الحجم + رجوع) تحت الصورة على طول
+                SizedBox(height: sizeRowH, child: _sizeRow()),
                 ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: panelMax),
                   child: SingleChildScrollView(
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     child: Column(children: [
+                      if (parts.length >= 2) _partsStrip(),
                       KeyedSubtree(
                         key: ValueKey(img),
                         child: _BatchInfoPanel(
                             key: _panelKey,
                             init: _binit!,
                             img: img!,
-                            session: widget.session),
+                            session: widget.session,
+                            sysReady: _sysReady,
+                            parts: parts.length >= 2 ? List.of(parts) : const [],
+                            onPartsRead: _onPartsRead),
                       ),
-                      _sizeRow(),
+                      const SizedBox(height: 6),
                     ]),
                   ),
                 ),
@@ -7447,8 +11261,41 @@ class _BatchScreenState extends State<BatchScreen> {
 // =====================================================================
 
 /// إعدادات التعديل المحفوظة لكل صورة (عشان إعادة التعديل تبدأ من الأصل).
+/// «فلتر منطقة»: مستطيل واحد بإعداداته (تباين/إضاءة/حدة) بيطبق جواه بس بحواف ناعمة.
+/// الإحداثيات نسب 0..1 من الصورة بعد التدوير (نفس فضاء quad)، فبيفضل مكانه بعد القص/المنظور.
+class LocalAdjust {
+  double l, t, r, b;
+  double contrast; // -0.5 .. 1 (زي العام)
+  double brightness; // -1 .. 1
+  double sharp; // 0 .. 1
+  LocalAdjust(this.l, this.t, this.r, this.b,
+      {this.contrast = 0.35, this.brightness = 0.12, this.sharp = 0.5});
+  LocalAdjust copy() =>
+      LocalAdjust(l, t, r, b, contrast: contrast, brightness: brightness, sharp: sharp);
+  List<double> encode() => [l, t, r, b, contrast, brightness, sharp];
+  static LocalAdjust? decode(Object? v) {
+    if (v is! List || v.length != 7) return null;
+    final d = [for (final e in v) (e as num).toDouble()];
+    if (d.any((x) => !x.isFinite)) return null;
+    final l = d[0].clamp(0.0, 0.98).toDouble(), t = d[1].clamp(0.0, 0.98).toDouble();
+    final r = d[2].clamp(l + 0.02, 1.0).toDouble(), b = d[3].clamp(t + 0.02, 1.0).toDouble();
+    return LocalAdjust(l, t, r, b,
+        contrast: d[4].clamp(-0.5, 1.0).toDouble(),
+        brightness: d[5].clamp(-1.0, 1.0).toDouble(),
+        sharp: d[6].clamp(0.0, 1.0).toDouble());
+  }
+
+  /// لف المستطيل مع لف الصورة ٩٠° (cw=true مع عقارب الساعة).
+  LocalAdjust turned(bool cw) => cw
+      ? LocalAdjust(1 - b, l, 1 - t, r,
+          contrast: contrast, brightness: brightness, sharp: sharp)
+      : LocalAdjust(t, 1 - r, b, 1 - l,
+          contrast: contrast, brightness: brightness, sharp: sharp);
+}
+
 class EditParams {
   final List<Offset>? quad; // TL,TR,BR,BL كنسب من الصورة بعد التدوير
+  final List<LocalAdjust> areas; // مناطق «فلتر منطقة» (فاضية = مفيش)
   final int turns; // لفّات 90 درجة مع عقارب الساعة
   final double angle; // تدوير دقيق بالدرجات
   final ScanFilter filter;
@@ -7458,6 +11305,7 @@ class EditParams {
   final List<double>? levels; // مستويات التحسين التلقائي
   const EditParams({
     this.quad,
+    this.areas = const [],
     this.turns = 0,
     this.angle = 0,
     this.filter = ScanFilter.original,
@@ -7479,6 +11327,7 @@ class EditParams {
         'b': brightness,
         if (sharp > 0) 's': sharp,
         if (levels != null) 'lv': levels,
+        if (areas.isNotEmpty) 'la': [for (final a in areas) a.encode()],
       });
 
   static EditParams? decode(String? s) {
@@ -7503,6 +11352,12 @@ class EditParams {
         levels: (m['lv'] is List && (m['lv'] as List).length == 4)
             ? [for (final e in (m['lv'] as List)) (e as num).toDouble()]
             : null,
+        areas: (m['la'] is List)
+            ? [
+                for (final e in (m['la'] as List).take(8))
+                  if (LocalAdjust.decode(e) != null) LocalAdjust.decode(e)!
+              ]
+            : const [],
       );
     } catch (e, st) {
       AppLog.e('EditParams.decode', e, st);
@@ -8422,6 +12277,26 @@ class _A4GuidePainter extends CustomPainter {
       Path.combine(PathOperation.difference, outer, inner),
       Paint()..color = Colors.black.withValues(alpha: 0.32),
     );
+    // شبكة الشيت: ٣ أعمدة × ٥ صفوف (حتى ١٥ إيصال) بخطوط خفيفة لمحاذاة الصفوف والأعمدة،
+    // وإطار داخلي صغير = هامش أمان، الإيصالات كلها تبقى جواه.
+    final gridPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.20)
+      ..strokeWidth = 1;
+    for (var i = 1; i < 3; i++) {
+      final x = rect.left + rect.width * i / 3;
+      canvas.drawLine(Offset(x, rect.top), Offset(x, rect.bottom), gridPaint);
+    }
+    for (var i = 1; i < 5; i++) {
+      final y = rect.top + rect.height * i / 5;
+      canvas.drawLine(Offset(rect.left, y), Offset(rect.right, y), gridPaint);
+    }
+    canvas.drawRect(
+      rect.deflate(math.min(rect.width, rect.height) * 0.03),
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.35)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+    );
     // حدود الإطار
     canvas.drawRect(
       rect,
@@ -8494,9 +12369,136 @@ class _LiveQuadPainter extends CustomPainter {
 /// بترجّع مسار الصورة الجديدة بعد التعديل، أو null لو الموظف رجع من غير تأكيد.
 /// التعديل دايماً بيبدأ من النسخة الأصلية، فتقدر تكبّر القص أو ترجّع الفلتر في أي وقت.
 const kRetake = '__retake__'; // EditorPage بترجّعه لما الموظف يدوس "إعادة أخذ"
+const kCropScope = '__scope__:'; // EditorPage بترجّعه + الرقم لما الموظف يختار «الكل»/«باتش N» في القص (0 = الكل)
+
+/// «قص الأبيض»: أصغر مستطيل فيه حاجة مش بيضا في الصورة (left, top, right, bottom كنسب 0..1)،
+/// مع هامش صغير. null = مفيش حاجة تتقص (الصورة كلها بيضا، أو المحتوى واصل للحواف).
+List<double>? whiteTrimRect(Uint8List px, int w, int h, {int thr = 190, double margin = 0.015}) {
+  if (w < 8 || h < 8 || px.length < w * h * 4) return null;
+  final minRow = math.max(2, (w * 0.004).round()), minCol = math.max(2, (h * 0.004).round());
+  final colCnt = List<int>.filled(w, 0);
+  var top = -1, bottom = -1;
+  for (var y = 0; y < h; y++) {
+    var cnt = 0;
+    final row = y * w * 4;
+    for (var x = 0; x < w; x++) {
+      final i = row + x * 4;
+      final lum = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) ~/ 1000;
+      if (lum < thr) {
+        cnt++;
+        colCnt[x]++;
+      }
+    }
+    if (cnt >= minRow) {
+      if (top < 0) top = y;
+      bottom = y;
+    }
+  }
+  if (top < 0) return null;
+  var left = -1, right = -1;
+  for (var x = 0; x < w; x++) {
+    if (colCnt[x] >= minCol) {
+      if (left < 0) left = x;
+      right = x;
+    }
+  }
+  if (left < 0) return null;
+  final m = margin * math.min(w, h);
+  final l = math.max(0.0, (left - m) / w), t = math.max(0.0, (top - m) / h);
+  final r = math.min(1.0, (right + 1 + m) / w), b = math.min(1.0, (bottom + 1 + m) / h);
+  if (l <= 0.005 && t <= 0.005 && r >= 0.995 && b >= 0.995) return null;
+  if (r - l < 0.05 || b - t < 0.05) return null;
+  return [l, t, r, b];
+}
+
+/// مكان ورقة البيانات في معاينة شاشة التعديل (نفس حساب شاشة الباتش بعد التعديل):
+/// [keep] مكان محفوظ يفضل زي ما هو، وإلا آخر مكان من تحت [lastBot] (cx، المسافة من تحت، الحجم)، وإلا أسفل الصورة بعرضها.
+TagPos editorTagPos(Tag t, double aspect, {TagPos? keep, List<double>? lastBot}) {
+  TagPos p;
+  if (keep != null) {
+    p = keep;
+  } else if (lastBot != null && lastBot.length == 3) {
+    p = TagPos(lastBot[0].clamp(0.0, 1.0).toDouble(), aspect - lastBot[1],
+        lastBot[2].clamp(kTagMinScale, 1.0).toDouble());
+  } else {
+    p = bottomTagPos(t, aspect);
+  }
+  return fitTagPos(p, t, aspect);
+}
 const kDelete = '__delete__'; // حذف الصفحة الحالية
 const kAllPrefix = '__all__'; // __all__|<EditParams json>|<path>: حفظ الصفحة الحالية وتطبيق الفلتر على كل الصفحات
 const kNavPrefix = '__nav__'; // __nav__|next|<path> أو __nav__|prev|<path>: انتقال لصفحة تانية بعد حفظ التعديل
+
+/// تطبيق «فلتر منطقة» على صورة RGBA جاهزة (بعد الفلتر العام): كل منطقة بتعدّل
+/// التباين/الإضاءة/الحدة جواها بس، بوزن ناعم (feather) حوالين الحواف فمفيش خط فاصل.
+/// مكان المنطقة بيتحسب بإرجاع كل بكسل ناتج لإحداثيات الصورة الأصلية (نفس حساب _warpJob:
+/// homography + تدوير دقيق)، فالمنطقة بتفضل فوق نفس الكلام حتى بعد قص منظور مايل.
+/// للمعاينة: sw=ow و hm هوية و theta=0.
+Uint8List localAdjustJob(Map<String, dynamic> a) {
+  var src = a['src'] as Uint8List;
+  final sw = a['sw'] as int, sh = a['sh'] as int;
+  final ow = a['ow'] as int, oh = a['oh'] as int;
+  final theta = (a['theta'] as num).toDouble();
+  final hm = (a['h'] as List).cast<double>();
+  final areas = (a['areas'] as List).map((e) => (e as List).cast<double>()).toList();
+  if (areas.isEmpty || ow < 2 || oh < 2) return src;
+  final cx = sw / 2, cy = sh / 2;
+  final cs = math.cos(theta), sn = math.sin(theta);
+  double smooth(double x) {
+    final t = x.clamp(0.0, 1.0).toDouble();
+    return t * t * (3 - 2 * t);
+  }
+
+  for (final ar in areas) {
+    final l = ar[0], t = ar[1], r = ar[2], b = ar[3];
+    final con = ar[4], bri = ar[5], shp = ar[6];
+    if (con == 0 && bri == 0 && shp == 0) continue;
+    final k = (shp * 0.8).clamp(0.0, 0.9).toDouble();
+    // عرض التنعيم: ٢٪ من الصورة أو ربع أصغر ضلع في المنطقة، أيهما أصغر
+    final feather = math.min(0.02, 0.25 * math.min(r - l, b - t));
+    final base = Uint8List.fromList(src);
+    final out = Uint8List.fromList(src);
+    for (var j = 0; j < oh; j++) {
+      final v = oh > 1 ? j / (oh - 1) : 0.0;
+      for (var i = 0; i < ow; i++) {
+        final u = ow > 1 ? i / (ow - 1) : 0.0;
+        final den = hm[6] * u + hm[7] * v + 1;
+        final X = (hm[0] * u + hm[1] * v + hm[2]) / den;
+        final Y = (hm[3] * u + hm[4] * v + hm[5]) / den;
+        final dx = X - cx, dy = Y - cy;
+        final nx = (cx + cs * dx + sn * dy) / sw;
+        final ny = (cy - sn * dx + cs * dy) / sh;
+        // مسافة موقّعة من المستطيل (موجبة جواه)
+        final ddx = math.min(nx - l, r - nx);
+        final ddy = math.min(ny - t, b - ny);
+        final d = (ddx < 0 || ddy < 0)
+            ? -math.sqrt(math.pow(math.min(ddx, 0), 2) + math.pow(math.min(ddy, 0), 2))
+            : math.min(ddx, ddy);
+        if (d <= -feather) continue;
+        final wgt = feather <= 0 ? 1.0 : smooth((d + feather) / (2 * feather));
+        if (wgt <= 0) continue;
+        final o = (j * ow + i) * 4;
+        final row = ow * 4;
+        for (var c = 0; c < 3; c++) {
+          final idx = o + c;
+          var val = (1 + con) * (base[idx] - 127.5) + 127.5 + bri * 100;
+          if (k > 0 && i > 0 && i < ow - 1 && j > 0 && j < oh - 1) {
+            val += k *
+                (4 * base[idx] -
+                    base[idx - 4] -
+                    base[idx + 4] -
+                    base[idx - row] -
+                    base[idx + row]);
+          }
+          final adj = val < 0 ? 0.0 : (val > 255 ? 255.0 : val);
+          out[idx] = (base[idx] * (1 - wgt) + adj * wgt).round().clamp(0, 255).toInt();
+        }
+      }
+    }
+    src = out;
+  }
+  return src;
+}
 
 /// دمج كل خطوات معالجة الصورة (منظور + فلتر إيصال + ألوان + حدة + قص هوامش) في Isolate واحد
 /// بدل 4 Isolates منفصلة — أسرع بكتير واستهلاك رامات أقل بـ 50%.
@@ -8510,6 +12512,7 @@ Map<String, dynamic> _renderPipelineJob(Map<String, dynamic> a) {
   final plain = (a['plain'] as bool?) ?? false;
   final postMatrix = a['postMatrix'] as List<double>?;
   final photocopy = (a['photocopy'] as bool?) ?? false;
+  final sheet = (a['sheet'] as bool?) ?? false;
   final sk = (a['sk'] as num).toDouble();
   final doTrim = a['doTrim'] as bool;
 
@@ -8545,6 +12548,7 @@ Map<String, dynamic> _renderPipelineJob(Map<String, dynamic> a) {
       'th': thermal,
       'plain': plain,
       'photocopy': photocopy,
+      'sheet': sheet,
     });
     if (postMatrix != null) {
       rgba = _matrixJob(<String, dynamic>{'src': rgba, 'm': postMatrix});
@@ -8552,6 +12556,19 @@ Map<String, dynamic> _renderPipelineJob(Map<String, dynamic> a) {
   }
   if (sk > 0) {
     rgba = _sharpenJob(<String, dynamic>{'src': rgba, 'w': w, 'h': h, 'k': sk});
+  }
+  final localAreas = (a['areas'] as List?) ?? const [];
+  if (localAreas.isNotEmpty) {
+    rgba = localAdjustJob(<String, dynamic>{
+      'src': rgba,
+      'sw': sw,
+      'sh': sh,
+      'ow': w,
+      'oh': h,
+      'theta': a['theta'],
+      'h': a['h'],
+      'areas': localAreas,
+    });
   }
   if (clean && doTrim) {
     final tr = _trimJob(<String, dynamic>{'src': rgba, 'w': w, 'h': h});
@@ -8633,11 +12650,13 @@ Future<String> renderEditedPage(String path, String prefix, EditParams e,
       'clean': clean,
       'thermal': usesThermalClean(filter),
       'photocopy': filter == ScanFilter.receiptBw,
+      'sheet': filter == ScanFilter.sheetAuto,
       'plain': filter == ScanFilter.clean,
       'postMatrix': (clean && (contrast != 0 || brightness != 0))
           ? editMatrix(filter, contrast, brightness)
           : null,
       'sk': effSharpness(filter, sharp),
+      'areas': [for (final ar in e.areas) ar.encode()],
       'doTrim': doTrim,
     });
     final rgba = res['rgba'] as Uint8List;
@@ -8680,7 +12699,8 @@ Future<String> renderEditedPage(String path, String prefix, EditParams e,
             contrast: contrast,
             brightness: brightness,
             sharp: sharp,
-            levels: levels));
+            levels: levels,
+            areas: e.areas));
     if (safe) await sp.setBool('apply_safe', false);
     AppLog.i('apply done');
     return nf.path;
@@ -8699,9 +12719,11 @@ class _EditSnap {
   final double angle;
   final ScanFilter filter;
   final double contrast, brightness, sharp;
+  final List<LocalAdjust> areas;
   final String sig;
   _EditSnap(this.quad, this.turns, this.angle, this.filter, this.contrast, this.brightness,
-      this.sharp, this.sig);
+      this.sharp, this.sig,
+      [this.areas = const []]);
 }
 
 class _GridPainter extends CustomPainter {
@@ -8765,6 +12787,12 @@ class EditorPage extends StatefulWidget {
   final String path;
   final String prefix; // 'batch_' أو 'r_'
   final int initialTab; // 0 قص، 1 تدوير، 2 ألوان/فلاتر
+  /// الباتش: ورقة البيانات بتظهر في المعاينة بس زي ما هتتبعت (مش بتترسم في الملف). null = من غير ورقة.
+  final Tag? tagPreview;
+  final TagPos? tagKeep; // مكان الورقة لو هيفضل زي ما هو بعد التعديل
+  /// أكتر من باتش: اختيارات القص «الكل» / «باتش 1» / ... (فاضية = مفيش)، و[cropScope] المختار دلوقتي.
+  final List<String> cropScopes;
+  final int cropScope;
   const EditorPage(
       {super.key,
       required this.path,
@@ -8773,7 +12801,11 @@ class EditorPage extends StatefulWidget {
       this.canRetake = false,
       this.pageIndex = 0,
       this.pageCount = 0,
-      this.canDelete = false});
+      this.canDelete = false,
+      this.tagPreview,
+      this.tagKeep,
+      this.cropScopes = const [],
+      this.cropScope = 0});
   @override
   State<EditorPage> createState() => _EditorPageState();
 }
@@ -8817,16 +12849,31 @@ class _EditorPageState extends State<EditorPage> {
   bool _seedUnbaked = false;
   bool busy = false;
   bool _quadTouched = false; // الموظف حدد الإطار بنفسه: القص التلقائي المتأخر ميلمسوش
+  // القص الذكي مكانش متأكد من الحواف فساب الصورة كاملة: سطر تنبيه (مبيمنعش أي حاجة) لحد ما يعدّل بإيده
+  bool _edgeUnsure = false;
   ui.Image? view; // نسخة خفيفة للعرض بس (بعد التدوير 90)
   int _viewGen = 0;
   bool _receiptQuality = false;
   bool _detailPreview = false;
+  // معاينة ورقة البيانات (الباتش): للعرض بس — الإخفاء مش بيتحفظ ولا بيأثر على الصورة اللي هتتبعت
+  ui.Image? _tagImg;
+  bool _tagShown = true;
+  List<double>? _lastBot;
   Timer? _detailTimer;
   ui.Image? cleaned; // نسخة منضّفة للمعاينة لما الفلتر من فلاتر الإيصال
   // النسخة المنضّفة المعروضة اتعملت بأي وضع تنضيف: 0 إيصال، 1 حراري باهت، 2 تنضيف بس
   int _cleanedMode = 0;
   int _cleanGen = 0;
   double sharp = 0; // حدة يدوية 0..1
+  // «فلتر منطقة»: مناطق مستطيلة بإعداداتها، والمختارة دلوقتي (-1 = مفيش)
+  List<LocalAdjust> areas = [];
+  int _selArea = -1;
+  int _areaDrag = -1; // 0..3 زوايا المنطقة، 4 تحريكها، 5 رسم منطقة جديدة
+  Offset _areaAnchor = Offset.zero;
+  ui.Image? _localImg; // معاينة بعد تطبيق المناطق على الصورة المعروضة
+  ui.Image? _localBase;
+  int _localGen = 0;
+  Timer? _localTimer;
   List<double>? levels; // مستويات التحسين التلقائي (بتتحسب مرة واحدة من نسخة مصغرة)
   ui.Image? sharpImg; // نسخة المعاينة بعد الحدة (بتتحدّث لما السلايدر يقف)
   ui.Image? _sharpBase; // الصورة اللي اتحسبت منها sharpImg
@@ -8844,7 +12891,8 @@ class _EditorPageState extends State<EditorPage> {
     final sg = _sig();
     if (_hi >= 0 && _hist[_hi].sig == sg) return;
     _hist.removeRange(_hi + 1, _hist.length);
-    _hist.add(_EditSnap(List.of(quad), turns, angle, filter, contrast, brightness, sharp, sg));
+    _hist.add(_EditSnap(List.of(quad), turns, angle, filter, contrast, brightness, sharp, sg,
+        [for (final a in areas) a.copy()]));
     if (_hist.length > 40) _hist.removeAt(0);
     _hi = _hist.length - 1;
     if (mounted) setState(() {});
@@ -8861,7 +12909,10 @@ class _EditorPageState extends State<EditorPage> {
       contrast = s.contrast;
       brightness = s.brightness;
       sharp = s.sharp;
+      areas = [for (final a in s.areas) a.copy()];
+      if (_selArea >= areas.length) _selArea = areas.length - 1;
     });
+    _makeLocal();
     if (turnsChanged) {
       _loadView();
     } else if (filterChanged) {
@@ -8928,17 +12979,24 @@ class _EditorPageState extends State<EditorPage> {
           if (_peek) setState(() => _peek = false);
         },
         child: Tooltip(
-          message: 'اضغط مطوّلاً لرؤية الأصل',
+          message: 'اضغط مطوّلاً لرؤية الأصل (قبل التحسين)',
           child: Padding(
-            padding: const EdgeInsets.all(10),
-            child: Icon(Icons.compare_rounded, color: _peek ? kAccent : null),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Icon(Icons.compare_rounded, color: _peek ? kAccent : null),
+              Text(_peek ? 'الأصل' : 'قبل/بعد',
+                  style: TextStyle(fontSize: 9.5, color: _peek ? kAccent : null)),
+            ]),
           ),
         ),
       );
 
   /// وضع التنضيف: 0 إيصال، 1 حراري، 2 تنضيف، 3 فوتوكوبي مستقل.
-  static int _cleanModeOf(ScanFilter f) =>
-      f == ScanFilter.clean ? 2 : (f == ScanFilter.receiptBw ? 3 : (usesThermalClean(f) ? 1 : 0));
+  static int _cleanModeOf(ScanFilter f) => f == ScanFilter.clean
+      ? 2
+      : (f == ScanFilter.receiptBw
+          ? 3
+          : (f == ScanFilter.sheetAuto ? 4 : (usesThermalClean(f) ? 1 : 0)));
   bool get _cleanReady =>
       isCleanFilter(filter) && cleaned != null && _cleanedMode == _cleanModeOf(filter);
   ui.Image get _base => _cleanReady ? cleaned! : view!;
@@ -8946,20 +13004,216 @@ class _EditorPageState extends State<EditorPage> {
 
   ui.Image get _shown {
     final b = _base;
+    if (areas.isNotEmpty && _localImg != null && identical(_localBase, b)) return _localImg!;
     return (effSharpness(filter, sharp) > 0 && sharpImg != null && identical(_sharpBase, b))
         ? sharpImg!
         : b;
+  }
+
+  /// معاينة «فلتر منطقة» على الصورة المعروضة (بعد الفلتر العام) في Isolate.
+  /// الأصل مبيتلمسش؛ الحفظ بيرسم من الأصل بنفس الوظيفة. قبل/بعد = زر المقارنة.
+  void _makeLocal({bool debounce = false}) {
+    _localTimer?.cancel();
+    if (debounce) {
+      _localTimer = Timer(const Duration(milliseconds: 140), () => _makeLocal());
+      return;
+    }
+    final gen = ++_localGen;
+    if (areas.isEmpty || view == null) {
+      final old = _localImg;
+      if (old != null && mounted) {
+        setState(() {
+          _localImg = null;
+          _localBase = null;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+      }
+      return;
+    }
+    final b = _base;
+    final snapshot = [for (final a in areas) a.encode()];
+    () async {
+      try {
+        final bd = await b.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (bd == null || !mounted || gen != _localGen) return;
+        final rgba = await compute(localAdjustJob, <String, dynamic>{
+          'src': _bytesOf(bd),
+          'sw': b.width,
+          'sh': b.height,
+          'ow': b.width,
+          'oh': b.height,
+          'theta': 0.0,
+          'h': _homography([
+            Offset.zero,
+            Offset(b.width.toDouble(), 0),
+            Offset(b.width.toDouble(), b.height.toDouble()),
+            Offset(0, b.height.toDouble()),
+          ]),
+          'areas': snapshot,
+        });
+        final img = await _imageFromRgba(rgba, b.width, b.height);
+        if (!mounted || gen != _localGen || !identical(b, _base)) {
+          img.dispose();
+          return;
+        }
+        final old = _localImg;
+        setState(() {
+          _localImg = img;
+          _localBase = b;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) => old?.dispose());
+      } catch (e, st) {
+        AppLog.e('editor.localPreview', e, st);
+      }
+    }();
   }
 
   @override
   void initState() {
     super.initState();
     _init();
+    if (widget.tagPreview != null) unawaited(_loadTagPreview());
+  }
+
+  Future<void> _loadTagPreview() async {
+    try {
+      final v = (await SharedPreferences.getInstance()).getString('lastBot_b')?.split(',');
+      if (v != null && v.length == 3) {
+        final a = double.tryParse(v[0]), b = double.tryParse(v[1]), c = double.tryParse(v[2]);
+        if (a != null && b != null && c != null && a.isFinite && b.isFinite && c.isFinite) _lastBot = [a, b, c];
+      }
+      final im = await decodeImage(widget.tagPreview!.png);
+      if (!mounted) {
+        im.dispose();
+        return;
+      }
+      setState(() => _tagImg = im);
+    } catch (e, st) {
+      AppLog.e('editor.tagPreview', e, st);
+    }
+  }
+
+  /// الورقة فوق الصورة في المعاينة: مكانها محسوب على مستطيل القص (تقريباً زي الصورة بعد التعديل).
+  List<Widget> _tagOverlay(Size s, Offset pan) {
+    final ti = _tagImg, t = widget.tagPreview;
+    if (ti == null || t == null || !_tagShown) return const [];
+    var l = double.infinity, tp = double.infinity, r = -double.infinity, b = -double.infinity;
+    for (final p in quad) {
+      final x = p.dx * s.width * _zm + pan.dx, y = p.dy * s.height * _zm + pan.dy;
+      l = math.min(l, x);
+      r = math.max(r, x);
+      tp = math.min(tp, y);
+      b = math.max(b, y);
+    }
+    final rw = r - l, rh = b - tp;
+    if (rw < 8 || rh < 8) return const [];
+    final pos = editorTagPos(t, rh / rw, keep: widget.tagKeep, lastBot: _lastBot);
+    final tw = pos.s * rw, th = tw * t.h / t.w;
+    return [Positioned(
+      left: l + pos.cx * rw - tw / 2,
+      top: tp + pos.cy * rw - th / 2,
+      width: tw,
+      height: th,
+      child: IgnorePointer(child: RawImage(image: ti, fit: BoxFit.fill, filterQuality: FilterQuality.medium)),
+    )];
+  }
+
+  /// زرار «الورقة ظاهرة / مخفية» (معاينة بس).
+  Widget _tagChip() {
+    final on = _tagShown;
+    return Material(
+      color: on ? Colors.black.withValues(alpha: 0.72) : kAccent,
+      shape: StadiumBorder(side: BorderSide(color: kAccent, width: 1.5)),
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() => _tagShown = !on);
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(on ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+                size: 17, color: on ? kAccent : pal.onAccent),
+            const SizedBox(width: 6),
+            Text(on ? 'الورقة ظاهرة' : 'الورقة مخفية',
+                style: TextStyle(
+                    fontSize: 13, fontWeight: FontWeight.bold, color: on ? kAccent : pal.onAccent)),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  /// سطر «مش متأكد من الحواف»: القص الذكي ساب الصورة كاملة. للتنبيه بس، ودوسة عليه تقفله.
+  Widget _edgeHint() => Material(
+        color: Colors.black.withValues(alpha: 0.78),
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12), side: BorderSide(color: kAccent, width: 1.2)),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => setState(() => _edgeUnsure = false),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Row(children: [
+              Icon(Icons.crop_free_rounded, size: 18, color: kAccent),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text('مش متأكد من الحواف — سيبت الصورة كاملة، اظبطها بإيدك',
+                    style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+              ),
+              const Icon(Icons.close_rounded, size: 16, color: Colors.white70),
+            ]),
+          ),
+        ),
+      );
+
+  /// «الكل» / «باتش N»: بيقفل الشاشة دي ويفتح القص على الاختيار التاني (بعد تأكيد لو فيه تعديل مش متحفظ).
+  Future<void> _pickScope(int i) async {
+    if (i == widget.cropScope || busy) return;
+    if (_sig() != _sig0) {
+      final go = await askYesNo(context, 'تسيب التعديل ده؟',
+          'التعديل اللي عملته هنا لسه ماتحفظش وهيتلغي. علشان تحفظه دوس ✓ الأول.',
+          yes: 'كمّل من غير حفظ', no: 'لا');
+      if (!go || !mounted) return;
+    }
+    Navigator.pop(context, '$kCropScope$i');
+  }
+
+  /// «قص الأبيض»: الإطار بيتحط على الجزء اللي فيه كتابة/ورق ويشيل الأبيض الفاضي حواليه.
+  Future<void> _trimWhite() async {
+    final v = view;
+    if (v == null || busy) return;
+    setState(() => busy = true);
+    try {
+      final bd = await v.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bd == null || !mounted) return;
+      final r = whiteTrimRect(_bytesOf(bd), v.width, v.height);
+      if (!mounted) return;
+      if (r == null) {
+        snack(context, 'مفيش أطراف بيضا فاضية تتقص');
+        return;
+      }
+      HapticFeedback.selectionClick();
+      setState(() {
+        _quadTouched = true;
+        angle = 0;
+        quad = [Offset(r[0], r[1]), Offset(r[2], r[1]), Offset(r[2], r[3]), Offset(r[0], r[3])];
+      });
+      _mark();
+    } catch (e, st) {
+      AppLog.e('editor.trimWhite', e, st);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   @override
   void dispose() {
     _detailTimer?.cancel();
+    _localTimer?.cancel();
+    _localImg?.dispose();
+    _tagImg?.dispose();
     view?.dispose();
     cleaned?.dispose();
     sharpImg?.dispose();
@@ -8973,7 +13227,7 @@ class _EditorPageState extends State<EditorPage> {
     final th = usesThermalClean(filter);
     try {
       final c = await cleanUiImage(v, thermal: th, plain: filter == ScanFilter.clean,
-          photocopy: filter == ScanFilter.receiptBw);
+          photocopy: filter == ScanFilter.receiptBw, sheet: filter == ScanFilter.sheetAuto);
       if (!mounted || gen != _cleanGen || view != v) {
         c.dispose();
         return;
@@ -8985,6 +13239,7 @@ class _EditorPageState extends State<EditorPage> {
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => old?.dispose());
       _resharp();
+      _makeLocal();
     } catch (e, st) {
       AppLog.e('_makeClean', e, st);
     }
@@ -9136,6 +13391,7 @@ class _EditorPageState extends State<EditorPage> {
       } else {
         _resharp();
       }
+      _makeLocal();
       if (filter == ScanFilter.auto && levels == null) _makeLevels();
       _mark();
     } catch (e, st) {
@@ -9183,6 +13439,8 @@ class _EditorPageState extends State<EditorPage> {
         brightness = e.brightness;
         sharp = e.sharp;
         levels = e.levels;
+        areas = [for (final a in e.areas) a.copy()];
+        _selArea = areas.isEmpty ? -1 : 0;
         if (e.quad != null && _quadConvex(e.quad!)) quad = List.of(e.quad!);
       }
       if ((e == null || e.quad == null) && _lastScanManual) {
@@ -9215,7 +13473,7 @@ class _EditorPageState extends State<EditorPage> {
   // ---------- اللمس ----------
 
   String _sig() =>
-      '${quad.map((o) => '${o.dx.toStringAsFixed(4)},${o.dy.toStringAsFixed(4)}').join(';')}|$turns|${angle.toStringAsFixed(2)}|${filter.name}|${contrast.toStringAsFixed(2)}|${brightness.toStringAsFixed(2)}|${sharp.toStringAsFixed(2)}';
+      '${quad.map((o) => '${o.dx.toStringAsFixed(4)},${o.dy.toStringAsFixed(4)}').join(';')}|$turns|${angle.toStringAsFixed(2)}|${filter.name}|${contrast.toStringAsFixed(2)}|${brightness.toStringAsFixed(2)}|${sharp.toStringAsFixed(2)}|${areas.map((a) => a.encode().map((v) => v.toStringAsFixed(3)).join(',')).join(';')}';
 
   bool _quadFull() {
     for (var i = 0; i < 4; i++) {
@@ -9314,6 +13572,79 @@ class _EditorPageState extends State<EditorPage> {
     setState(() => quad = q);
   }
 
+  Offset _toImg(Offset p, Size s) {
+    final pan = _clampPan(_pan, s);
+    return Offset(((p.dx - pan.dx) / _zm / s.width).clamp(0.0, 1.0).toDouble(),
+        ((p.dy - pan.dy) / _zm / s.height).clamp(0.0, 1.0).toDouble());
+  }
+
+  /// بداية لمس في تبويب «فلتر منطقة»: زاوية منطقة مختارة ← تحريكها ← اختيار منطقة
+  /// تانية وتحريكها ← رسم منطقة جديدة بالسحب. مفيش حاجة بتتمنع، والتراجع موجود.
+  void _areaDown(Offset p, Size s) {
+    final n = _toImg(p, s);
+    final pan = _clampPan(_pan, s);
+    Offset px(double x, double y) => Offset(x * s.width * _zm + pan.dx, y * s.height * _zm + pan.dy);
+    if (_selArea >= 0 && _selArea < areas.length) {
+      final a = areas[_selArea];
+      final corners = [px(a.l, a.t), px(a.r, a.t), px(a.r, a.b), px(a.l, a.b)];
+      for (var i = 0; i < 4; i++) {
+        if ((corners[i] - p).distance < 44) {
+          setState(() => _areaDrag = i);
+          return;
+        }
+      }
+    }
+    for (var i = areas.length - 1; i >= 0; i--) {
+      final a = areas[i];
+      if (n.dx >= a.l && n.dx <= a.r && n.dy >= a.t && n.dy <= a.b) {
+        setState(() {
+          _selArea = i;
+          _areaDrag = 4;
+        });
+        return;
+      }
+    }
+    if (areas.length >= 8) {
+      snack(context, 'أقصى عدد مناطق ٨ — امسح منطقة الأول');
+      setState(() => _areaDrag = -1);
+      return;
+    }
+    setState(() {
+      areas = [...areas, LocalAdjust(n.dx, n.dy, n.dx, n.dy)];
+      _selArea = areas.length - 1;
+      _areaAnchor = n;
+      _areaDrag = 5;
+    });
+  }
+
+  void _areaMove(Offset delta, Size s) {
+    if (_areaDrag < 0 || _selArea < 0 || _selArea >= areas.length) return;
+    final a = areas[_selArea];
+    final dn = Offset(delta.dx / _zm / s.width, delta.dy / _zm / s.height);
+    setState(() {
+      if (_areaDrag == 5) {
+        // رسم جديد: الركن التاني بيتبع الإصبع (بنحسبه من مكان اللمس الحالي في _ptrMove)
+      } else if (_areaDrag == 4) {
+        final w = a.r - a.l, h = a.b - a.t;
+        a.l = (a.l + dn.dx).clamp(0.0, 1 - w).toDouble();
+        a.t = (a.t + dn.dy).clamp(0.0, 1 - h).toDouble();
+        a.r = a.l + w;
+        a.b = a.t + h;
+      } else {
+        if (_areaDrag == 0 || _areaDrag == 3) {
+          a.l = (a.l + dn.dx).clamp(0.0, a.r - 0.03).toDouble();
+        } else {
+          a.r = (a.r + dn.dx).clamp(a.l + 0.03, 1.0).toDouble();
+        }
+        if (_areaDrag < 2) {
+          a.t = (a.t + dn.dy).clamp(0.0, a.b - 0.03).toDouble();
+        } else {
+          a.b = (a.b + dn.dy).clamp(a.t + 0.03, 1.0).toDouble();
+        }
+      }
+    });
+  }
+
   void _ptrDown(PointerDownEvent e, Offset origin, Size s) {
     final p = e.localPosition - origin;
     _ptrs[e.pointer] = p;
@@ -9323,11 +13654,17 @@ class _EditorPageState extends State<EditorPage> {
       _downPos = p;
       _lastPtr = p;
       _downAt = DateTime.now();
-      _down(p, s);
-      _swipeOk = widget.pageCount > 0 && !busy && _zm <= 1.001 && (drag == -1 || (drag == 8 && _quadFull()));
+      if (tab == 3 && !busy) {
+        _areaDown(p, s);
+        _swipeOk = false;
+      } else {
+        _down(p, s);
+        _swipeOk = widget.pageCount > 0 && !busy && _zm <= 1.001 && (drag == -1 || (drag == 8 && _quadFull()));
+      }
     } else if (_ptrs.length == 2) {
       // إصبعين: تكبير/تصغير (وبنوقف سحب الزوايا)
       if (drag != -1) setState(() => drag = -1);
+      if (_areaDrag != -1) setState(() => _areaDrag = -1);
       _pinched = true;
       final v = _ptrs.values.toList();
       _pinchD0 = math.max((v[0] - v[1]).distance, 1);
@@ -9360,7 +13697,21 @@ class _EditorPageState extends State<EditorPage> {
       if (_zm > 1.001) setState(() => _pan = _clampPan(_pan + delta, s));
       return;
     }
-    if (drag >= 0 && drag < 8) {
+    if (tab == 3 && _areaDrag >= 0) {
+      if (_areaDrag == 5 && _selArea >= 0 && _selArea < areas.length) {
+        final n = _toImg(p, s);
+        setState(() {
+          final a = areas[_selArea];
+          a.l = math.min(_areaAnchor.dx, n.dx);
+          a.r = math.max(_areaAnchor.dx, n.dx);
+          a.t = math.min(_areaAnchor.dy, n.dy);
+          a.b = math.max(_areaAnchor.dy, n.dy);
+        });
+      } else {
+        _areaMove(delta, s);
+      }
+      _makeLocal(debounce: true);
+    } else if (drag >= 0 && drag < 8) {
       _move(delta / _zm, s);
     } else if (_zm > 1.001) {
       setState(() => _pan = _clampPan(_pan + delta, s)); // سحب الصورة وهي مكبّرة
@@ -9378,6 +13729,24 @@ class _EditorPageState extends State<EditorPage> {
     }
     final wasDrag = drag;
     if (drag != -1) setState(() => drag = -1);
+    if (tab == 3 && _areaDrag != -1) {
+      // منطقة صغيرة قوي من نقرة عابرة: تتمسح لوحدها بدل ما تفضل نقطة
+      if (_selArea >= 0 && _selArea < areas.length) {
+        final a = areas[_selArea];
+        if (a.r - a.l < 0.03 || a.b - a.t < 0.03) {
+          setState(() {
+            areas = [...areas]..removeAt(_selArea);
+            _selArea = areas.isEmpty ? -1 : areas.length - 1;
+          });
+        }
+      }
+      setState(() => _areaDrag = -1);
+      if (!cancel) {
+        _mark();
+        _makeLocal();
+      }
+      return;
+    }
     if (wasDrag != -1 && !cancel) _mark();
     if (!cancel) _requestDetailPreview();
     if (cancel || _pinched) return;
@@ -9472,7 +13841,11 @@ class _EditorPageState extends State<EditorPage> {
   Future<void> _refineQuad() async {
     try {
       final q = await detectDocQuad(src!);
-      if (!mounted || _quadTouched || q == null) return;
+      if (!mounted || _quadTouched) return;
+      if (q == null) {
+        if (autoCropMode == 0 && _quadFull()) setState(() => _edgeUnsure = true);
+        return;
+      }
       var r = q;
       for (var i = 0; i < turns; i++) {
         r = _turnCw(r);
@@ -9492,13 +13865,18 @@ class _EditorPageState extends State<EditorPage> {
       if (!mounted) return;
       if (silent && _quadTouched) return;
       if (q == null) {
-        snack(context, 'حدود الإيصال مش واضحة. قرّب الورقة وخلي خلفيتها مختلفة، أو حدد الأركان بإيدك');
+        if (silent && autoCropMode == 0 && _quadFull()) {
+          setState(() => _edgeUnsure = true);
+        } else {
+          snack(context, 'حدود الإيصال مش واضحة. قرّب الورقة وخلي خلفيتها مختلفة، أو حدد الأركان بإيدك');
+        }
       } else {
         var r = q;
         for (var i = 0; i < turns; i++) {
           r = _turnCw(r);
         }
         setState(() {
+          _edgeUnsure = false;
           quad = r;
           angle = 0;
         });
@@ -9544,7 +13922,8 @@ class _EditorPageState extends State<EditorPage> {
           contrast: contrast,
           brightness: brightness,
           sharp: sharp,
-          levels: levels);
+          levels: levels,
+          areas: [for (final a in areas) a.copy()]);
       final np = await renderEditedPage(widget.path, widget.prefix, ep,
           allowSafeReceiptOutput: prefs.getBool('apply_safe') == true);
       if (mounted) {
@@ -9570,7 +13949,7 @@ class _EditorPageState extends State<EditorPage> {
       builder: (c) => AlertDialog(
         title: const Text('تطبيق على كل الصفحات'),
         content: const Text(
-            'هيتطبق الفلتر والسطوع والتباين والحدة على كل الصفحات. القص والتدوير بتاع كل صفحة هيفضلوا زي ما هما.'),
+            'هيتطبق الفلتر والسطوع والتباين والحدة على كل الصفحات. القص والتدوير ومناطق «فلتر منطقة» بتاعة كل صفحة هيفضلوا زي ما هما.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('طبّق')),
@@ -9585,9 +13964,27 @@ class _EditorPageState extends State<EditorPage> {
   Widget _panel() {
     switch (tab) {
       case 0:
+        final scopes = widget.cropScopes;
         return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          const Text('اسحب الزوايا أو منتصف الحواف، واسحب جوه الإطار لتحريكه',
-              textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.grey)),
+          if (scopes.length > 1)
+            SizedBox(
+              height: 40,
+              child: ListView(scrollDirection: Axis.horizontal, children: [
+                for (var i = 0; i < scopes.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: ChoiceChip(
+                      label: Text(scopes[i]),
+                      selected: i == widget.cropScope,
+                      onSelected: busy ? null : (_) => _pickScope(i),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+              ]),
+            )
+          else
+            const Text('اسحب الزوايا أو منتصف الحواف، واسحب جوه الإطار لتحريكه',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.grey)),
           const SizedBox(height: 8),
           Row(children: [
             Expanded(
@@ -9597,7 +13994,15 @@ class _EditorPageState extends State<EditorPage> {
                 label: const Text('تلقائي'),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: busy ? null : _trimWhite,
+                icon: const Icon(Icons.content_cut_rounded),
+                label: const Text('قص الأبيض'),
+              ),
+            ),
+            const SizedBox(width: 6),
             Expanded(
               child: OutlinedButton.icon(
                 onPressed: busy
@@ -9628,6 +14033,7 @@ class _EditorPageState extends State<EditorPage> {
                   : () => setState(() {
                         turns = (turns + 3) % 4;
                         quad = _turnCcw(quad);
+                        areas = [for (final a in areas) a.turned(false)];
                         _loadView();
                       }),
             ),
@@ -9640,6 +14046,7 @@ class _EditorPageState extends State<EditorPage> {
                   : () => setState(() {
                         turns = (turns + 1) % 4;
                         quad = _turnCw(quad);
+                        areas = [for (final a in areas) a.turned(true)];
                         _loadView();
                       }),
             ),
@@ -9667,6 +14074,98 @@ class _EditorPageState extends State<EditorPage> {
               child: const Text('0°'),
             ),
           ]),
+        ]);
+      case 3:
+        final sel = (_selArea >= 0 && _selArea < areas.length) ? areas[_selArea] : null;
+        Widget slider(String label, IconData icon, double v, double mn, double mx,
+                void Function(double) set) =>
+            Row(children: [
+              SizedBox(width: 52, child: Text(label, style: const TextStyle(fontSize: 12))),
+              Icon(icon, size: 18),
+              Expanded(
+                child: Slider(
+                  value: v.clamp(mn, mx).toDouble(),
+                  min: mn,
+                  max: mx,
+                  onChanged: (busy || sel == null)
+                      ? null
+                      : (x) {
+                          setState(() => set(x));
+                          _makeLocal(debounce: true);
+                        },
+                  onChangeEnd: (busy || sel == null)
+                      ? null
+                      : (_) {
+                          _mark();
+                          _makeLocal();
+                        },
+                ),
+              ),
+            ]);
+        return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Row(children: [
+            _peekBtn(),
+            Expanded(
+              child: Text(
+                  sel == null
+                      ? 'اسحب على الصورة حوالين الجزء اللي عايز تظبطه'
+                      : 'منطقة ${_selArea + 1} من ${areas.length} — اسحبها أو اسحب زواياها',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            ),
+            IconButton(
+              tooltip: 'منطقة جديدة',
+              icon: const Icon(Icons.add_box_outlined),
+              onPressed: busy
+                  ? null
+                  : () {
+                      if (areas.length >= 8) {
+                        snack(context, 'أقصى عدد مناطق ٨ — امسح منطقة الأول');
+                        return;
+                      }
+                      setState(() {
+                        areas = [...areas, LocalAdjust(0.28, 0.32, 0.72, 0.68)];
+                        _selArea = areas.length - 1;
+                      });
+                      _mark();
+                      _makeLocal();
+                    },
+            ),
+            IconButton(
+              tooltip: 'مسح المنطقة المختارة',
+              icon: const Icon(Icons.delete_outline_rounded),
+              onPressed: (busy || sel == null)
+                  ? null
+                  : () {
+                      setState(() {
+                        areas = [...areas]..removeAt(_selArea);
+                        _selArea = areas.isEmpty ? -1 : math.min(_selArea, areas.length - 1);
+                      });
+                      _mark();
+                      _makeLocal();
+                    },
+            ),
+          ]),
+          if (areas.length > 1)
+            SizedBox(
+              height: 34,
+              child: ListView(scrollDirection: Axis.horizontal, children: [
+                for (var i = 0; i < areas.length; i++)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: ChoiceChip(
+                      label: Text('منطقة ${i + 1}'),
+                      selected: i == _selArea,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: busy ? null : (_) => setState(() => _selArea = i),
+                    ),
+                  ),
+              ]),
+            ),
+          slider('إضاءة', Icons.brightness_6_rounded, sel?.brightness ?? 0, -1, 1,
+              (x) => sel!.brightness = x),
+          slider('تباين', Icons.contrast_rounded, sel?.contrast ?? 0, -0.5, 1,
+              (x) => sel!.contrast = x),
+          slider('حدة', Icons.deblur_rounded, sel?.sharp ?? 0, 0, 1, (x) => sel!.sharp = x),
         ]);
       default:
         return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
@@ -9750,12 +14249,13 @@ class _EditorPageState extends State<EditorPage> {
       onTap: onTap,
       radius: 36,
       child: SizedBox(
-        width: 62,
+        width: label.length > 6 ? 74 : 62,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(i, color: onTap == null ? Colors.grey : col, size: 27),
           const SizedBox(height: 3),
           Text(label,
               maxLines: 1,
+              softWrap: false,
               style: TextStyle(fontSize: 11, color: onTap == null ? Colors.grey : col)),
         ]),
       ),
@@ -9800,7 +14300,7 @@ class _EditorPageState extends State<EditorPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('تعديل الصورة'),
+        title: Text(widget.tagPreview != null || widget.cropScopes.isNotEmpty ? 'اظبط الصورة' : 'تعديل الصورة'),
         actions: [
           IconButton(
             tooltip: 'تراجع',
@@ -9833,7 +14333,8 @@ class _EditorPageState extends State<EditorPage> {
           ? const Center(child: CircularProgressIndicator())
           : Column(children: [
               Expanded(
-                child: Padding(
+                child: Stack(children: [
+                 Positioned.fill(child: Padding(
                   padding: EdgeInsets.zero,
                   child: LayoutBuilder(builder: (ctx, cons) {
                     const pad = 14.0;
@@ -9869,7 +14370,14 @@ class _EditorPageState extends State<EditorPage> {
                                     Matrix4.diagonal3Values(_zm, _zm, 1),
                                 child: RepaintBoundary(child: _img(w, h)),
                               ),
-                              Positioned.fill(child: CustomPaint(painter: _QuadPainter(quad, _zm, pan))),
+                              ..._tagOverlay(size, pan),
+                              if (tab != 3)
+                                Positioned.fill(child: CustomPaint(painter: _QuadPainter(quad, _zm, pan))),
+                              if (tab == 3 && areas.isNotEmpty)
+                                Positioned.fill(
+                                    child: IgnorePointer(
+                                        child: CustomPaint(
+                                            painter: _AreasPainter(areas, _selArea, _zm, pan)))),
                               if (focus != null) _loupe(focus, size),
                               if (zoomed)
                                 Positioned(
@@ -9899,11 +14407,17 @@ class _EditorPageState extends State<EditorPage> {
                       ),
                     );
                   }),
-                ),
+                 )),
+                 if (_tagImg != null) Positioned(top: 6, left: 8, child: _tagChip()),
+                 if (_edgeUnsure && !_quadTouched && tab == 0)
+                   Positioned(top: _tagImg != null ? 48 : 6, left: 8, right: 8, child: _edgeHint()),
+                ]),
               ),
               if (widget.pageCount > 0) _pager(),
               SizedBox(
-                height: tab == 2 ? 150 : 112,
+                height: tab == 3
+                    ? (areas.length > 1 ? 238 : 204)
+                    : ((tab == 2 || (tab == 0 && widget.cropScopes.length > 1)) ? 150 : 112),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: _panel(),
@@ -9924,9 +14438,12 @@ class _EditorPageState extends State<EditorPage> {
                               tab = 1;
                               turns = (turns + 3) % 4;
                               quad = _turnCcw(quad);
+                              areas = [for (final a in areas) a.turned(false)];
                               _loadView();
                             })),
                     _barBtn(Icons.auto_awesome_rounded, 'فلتر', tab == 2, () => setState(() => tab = 2)),
+                    _barBtn(Icons.crop_square_rounded, 'فلتر منطقة', tab == 3,
+                        () => setState(() => tab = 3)),
                     _barBtn(Icons.crop_rounded, 'قص', tab == 0, () => setState(() => tab = 0)),
                     InkResponse(
                       onTap: (busy || aspect == null) ? null : _apply,
@@ -10001,6 +14518,66 @@ class _ViewPainter extends CustomPainter {
       o.focus != focus ||
       o.zoom != zoom ||
       !listEquals(o.m, m);
+}
+
+/// رسم مناطق «فلتر منطقة»: المختارة بلون التطبيق وبزوايا كبيرة للمس، والباقي أبيض خفيف.
+class _AreasPainter extends CustomPainter {
+  final List<LocalAdjust> areas;
+  final int sel;
+  final double zm;
+  final Offset pan;
+  _AreasPainter(this.areas, this.sel, this.zm, this.pan);
+
+  @override
+  void paint(Canvas canvas, Size s) {
+    for (var i = 0; i < areas.length; i++) {
+      final a = areas[i];
+      final rect = Rect.fromLTRB(a.l * s.width * zm + pan.dx, a.t * s.height * zm + pan.dy,
+          a.r * s.width * zm + pan.dx, a.b * s.height * zm + pan.dy);
+      final on = i == sel;
+      canvas.drawRect(
+          rect,
+          Paint()
+            ..color = (on ? kAccent : Colors.white).withValues(alpha: on ? 0.14 : 0.06));
+      canvas.drawRect(
+          rect,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = on ? 2.5 : 1.5
+            ..color = on ? kAccent : Colors.white70);
+      // رقم المنطقة
+      final tp = TextPainter(
+        text: TextSpan(
+            text: '${i + 1}',
+            style: TextStyle(
+                color: on ? kAccent : Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.bold)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, rect.topLeft + const Offset(5, 3));
+      if (on) {
+        for (final c in [rect.topLeft, rect.topRight, rect.bottomRight, rect.bottomLeft]) {
+          canvas.drawCircle(c, 11, Paint()..color = Colors.white);
+          canvas.drawCircle(
+              c,
+              11,
+              Paint()
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 2.5
+                ..color = kAccent);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_AreasPainter o) =>
+      o.sel != sel ||
+      o.zm != zm ||
+      o.pan != pan ||
+      o.areas.length != areas.length ||
+      o.areas.toString() != areas.toString();
 }
 
 class _QuadPainter extends CustomPainter {
@@ -10388,9 +14965,13 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
   bool _detailedCapture = false; // Explicit per-session opt-in, never a slower default.
   int _flash = 0; // 0 مقفول، 1 تلقائي، 2 فلاش، 3 كشاف
   bool _grid = false; // شبكة الأثلاث للمحاذاة
-  bool _a4Frame = false; // إطار إرشادي A4 لتصوير شيت الإيصالات
+  bool _a4Frame = false; // إطار إرشادي A4 لتصوير شيت الإيصالات (شغال افتراضياً في الإيصالات)
+  String get _a4PrefKey => widget.receiptQuality ? 'camA4FrameR' : 'camA4Frame';
   bool _fastMode = false; // وضع التصوير السريع المتتالي (للإيصالات)
   bool _autoCap = false; // التصوير التلقائي عند ثبات الورقة
+  String? _guideHint; // إرشاد تأطير الشيت الحي (بعد تثبيت كذا فريم عشان ميرعشش)
+  String? _guideRaw;
+  int _guideHits = 0;
   bool _lowLight = false; // تنبيه الإضاءة الضعيفة الحي
   bool _glare = false; // تنبيه اللمعة الحي (بقعة محروقة جوه الورقة)
   int _glareHits = 0;
@@ -10447,7 +15028,7 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
     SharedPreferences.getInstance().then((p) {
       _flash = p.getInt('camFlash') ?? 0;
       _grid = p.getBool('camGrid') ?? false;
-      _a4Frame = p.getBool('camA4Frame') ?? false;
+      _a4Frame = p.getBool(_a4PrefKey) ?? widget.receiptQuality;
       _fastMode = _canFast && (p.getBool('camFastMode') ?? true);
       // التصوير التلقائي شغال افتراضيًا في كاميرا الباتش (لو الموظف قفله قبل كده بيفضل مقفول)
       _autoCap = p.getBool('camAutoCap') ?? widget.single;
@@ -10538,7 +15119,7 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
     HapticFeedback.selectionClick();
     setState(() => _a4Frame = !_a4Frame);
     try {
-      (await SharedPreferences.getInstance()).setBool('camA4Frame', _a4Frame);
+      (await SharedPreferences.getInstance()).setBool(_a4PrefKey, _a4Frame);
     } catch (_) {}
   }
 
@@ -10823,10 +15404,20 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
       if (q != null && prev != null) {
         q = [for (var i = 0; i < 4; i++) Offset.lerp(prev[i], q[i], 0.65)!];
       }
+      // إرشاد التأطير: لازم نفس الإرشاد يثبت ٣ فريمات قبل ما يظهر، ويختفي بعد فريمين تمام.
+      final rawHint = _a4Frame ? sheetGuideHint(q) : null;
+      if (rawHint == _guideRaw) {
+        _guideHits++;
+      } else {
+        _guideRaw = rawHint;
+        _guideHits = 1;
+      }
+      final guideNow = _guideHits >= 3 ? rawHint : (rawHint == null && _guideHits >= 2 ? null : _guideHint);
       setState(() {
         _liveQuad = q;
         _lowLight = isLow;
         _glare = glareNow;
+        _guideHint = guideNow;
       });
       if (shouldAutoShoot) {
         unawaited(_shot());
@@ -10946,7 +15537,8 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
   Future<void> _pickRes() async {
     HapticFeedback.selectionClick();
     if (widget.receiptQuality) {
-      snack(context, 'إيصالات الدفع: تصوير بأقصى دقة وحفظ بجودة عالية. تصغير الملف من نسخة PDF أصغر فقط');
+      snack(context,
+          'إيصالات الدفع: تصوير بأقصى دقة وحفظ بجودة عالية${_lastShot == null ? '' : ' — آخر صورة $_lastShot بكسل'}. تصغير الملف من نسخة PDF أصغر فقط');
       return;
     }
     final cur = gResLevel;
@@ -11072,6 +15664,7 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
       }
       await _stopLive();
       final x = await c.takePicture();
+      unawaited(_noteShotSize(x.path));
       if (widget.autoOrient) gShotTurns[x.path] = shotTurnsFromGravity(_gx, _gy, _gz);
       if (_detailedCapture && !widget.receiptQuality) {
         _rememberCaptureProfile(x.path, ImageQualityProfile.detailedCapture);
@@ -11128,6 +15721,22 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
         if (cc != null) unawaited(_startLive(cc));
       }
     }
+  }
+
+  /// أبعاد آخر لقطة من هيدر الملف بس (في الخلفية، مبيأخرش التصوير) عشان «دقة» تعرض الحقيقي
+  /// ونتأكد إن الشيت اتصوّر بدقة كفاية. الفشل هنا صامت تماماً.
+  Future<void> _noteShotSize(String path) async {
+    try {
+      final buf = <int>[];
+      await for (final chunk in File(path).openRead(0, 262144)) {
+        buf.addAll(chunk);
+      }
+      final sz = await imageSize(Uint8List.fromList(buf));
+      if (sz.w > 0 && sz.h > 0) {
+        AppLog.i('cam shotSize ${sz.w}x${sz.h} receipt=${widget.receiptQuality}');
+        if (mounted) setState(() => _lastShot = '${sz.w}×${sz.h}');
+      }
+    } catch (_) {}
   }
 
   /// لو كاميرا التطبيق مش شغالة على الموبايل ده: كاميرا النظام بدالها.
@@ -11550,7 +16159,7 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
                       _pill(Icons.bolt_rounded, _fastMode ? 'تصوير سريع' : 'تعديل فوري', _fastMode, _toggleFastMode),
                     _pill(Icons.hdr_auto_rounded, 'تلقائي', _autoCap, _toggleAutoCap),
                     _pill(Icons.screen_rotation_alt_rounded, 'ميزان', _showLevel, _toggleLevel),
-                    _pill(Icons.crop_portrait_rounded, 'إطار A4', _a4Frame, _toggleA4Frame),
+                    _pill(Icons.crop_portrait_rounded, 'إطار الشيت', _a4Frame, _toggleA4Frame),
                     if (_maxExp > _minExp)
                       _pill(Icons.wb_sunny_rounded, 'إضاءة', _showExp || _exp.abs() > 0.05,
                           () => setState(() => _showExp = !_showExp)),
@@ -11600,6 +16209,29 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
                               style: const TextStyle(color: Colors.black, fontSize: 11, fontWeight: FontWeight.bold)),
                         ]),
                       ),
+                    ),
+                  ),
+                if (_a4Frame && _camWarning == null && !_glare && !_lowLight)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Colors.white30),
+                      ),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        const Icon(Icons.crop_portrait_rounded, size: 14, color: Colors.white),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                              _guideHint ??
+                                  'خلّي الشيت كله جوه الإطار، والموبايل موازي للمكتب',
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                        ),
+                      ]),
                     ),
                   ),
                 if (_lowLight && _camWarning == null)
@@ -11685,7 +16317,11 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
-                _autoCap && _stableHits > 0 ? 'ثبّت إيدك... جاري الالتقاط' : widget.title,
+                _autoCap && _stableHits > 0
+                    ? 'ثبّت إيدك... جاري الالتقاط'
+                    : (widget.receiptQuality && !widget.single
+                        ? '${widget.title} — الصفحة ${_count + _pendingCount + 1}'
+                        : widget.title),
                 style: TextStyle(
                     color: _autoCap && _stableHits > 0 ? Colors.greenAccent : kAccent,
                     fontSize: 15,
@@ -11756,6 +16392,280 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
   }
 }
 
+
+
+/// مكان الإيصال الجديد على الصفحة: بينزل الأول في مكان فاضي (خانة فاضية
+/// ٣×٥)، ولو مفيش مكان الصفحة بتكبر على جنب وبييجي في العمود الجديد.
+/// اسحبه بصباع للتحكم في مكانه، وكبّره/صغّره بصباعين أو بالشريط، وبعدين ✓.
+class ReceiptPlaceScreen extends StatefulWidget {
+  final String page;
+  final String receipt;
+  const ReceiptPlaceScreen({super.key, required this.page, required this.receipt});
+  @override
+  State<ReceiptPlaceScreen> createState() => _ReceiptPlaceScreenState();
+}
+
+class _ReceiptPlaceScreenState extends State<ReceiptPlaceScreen> {
+  double? pageAspect; // عرض/طول الصفحة الأصلية
+  double receiptAspect = 0.7;
+  bool expanded = false;
+  double cx = 0.5, cy = 0.5, rw = 0.3, _w0 = 0.3;
+  bool ready = false;
+
+  double get finalAspect => (pageAspect ?? 0.7) * (expanded ? 4 / 3 : 1);
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      final pBytes = await File(widget.page).readAsBytes();
+      final pSize = await imageSize(pBytes);
+      final rSize = await imageSize(await File(widget.receipt).readAsBytes());
+      // نسخة صغيرة من الصفحة عشان نلاقي أول خانة فاضية بسرعة
+      final small = await decodeImage(pBytes, maxWidth: 900);
+      ({int col, int row})? cell;
+      try {
+        final bd = await small.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (bd != null) {
+          cell = sheetFirstEmptyCell(_bytesOf(bd), small.width, small.height);
+        }
+      } finally {
+        small.dispose();
+      }
+      if (!mounted) return;
+      final pa = pSize.h <= 0 ? 0.7 : pSize.w / pSize.h;
+      final ra = rSize.h <= 0 ? 0.7 : rSize.w / rSize.h;
+      setState(() {
+        pageAspect = pa;
+        receiptAspect = ra;
+        if (cell != null) {
+          expanded = false;
+          cx = (cell.col + 0.5) / kSheetCols;
+          cy = (cell.row + 0.5) / kSheetRows;
+          rw = math.min(1 / kSheetCols, (1 / kSheetRows) * ra / pa) * 0.94;
+        } else {
+          // مفيش مكان فاضي: الصفحة تكبر على جنب والإيصال ييجي في العمود الجديد
+          expanded = true;
+          cx = 0.125;
+          cy = 0.5 / kSheetRows;
+          rw = math.min(0.25, (1 / kSheetRows) * ra / (pa * 4 / 3)) * 0.94;
+        }
+        rw = rw.clamp(0.05, 1.0).toDouble();
+        ready = true;
+      });
+    } catch (e, st) {
+      AppLog.e('receiptPlace.init', e, st);
+      if (mounted) {
+        setState(() {
+          pageAspect = 0.7;
+          ready = true;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('مكان الإيصال'), actions: [
+        IconButton(
+            tooltip: 'تم',
+            icon: const Icon(Icons.check_rounded),
+            onPressed: ready
+                ? () => Navigator.pop(
+                    context, (cx: cx, cy: cy, w: rw, expanded: expanded))
+                : null),
+      ]),
+      body: SafeArea(
+        child: !ready
+            ? const Center(child: CircularProgressIndicator())
+            : Column(children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                  child: Text(
+                      expanded
+                          ? 'الصورة مفيهاش مكان فاضي، فكبرت على جنب والإيصال جه في العمود الجديد. اسحبه وظبط مكانه وحجمه وبعدين ✓'
+                          : 'الإيصال نزل في مكان فاضي. اسحبه وظبط مكانه وحجمه وبعدين ✓',
+                      style: const TextStyle(fontSize: 13)),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: LayoutBuilder(builder: (_, box) {
+                      var w = box.maxWidth, h = w / finalAspect;
+                      if (h > box.maxHeight) {
+                        h = box.maxHeight;
+                        w = h * finalAspect;
+                      }
+                      final pageW = expanded ? w * 0.75 : w;
+                      final rh = rw * w / receiptAspect;
+                      return Center(
+                        child: SizedBox(
+                          width: w,
+                          height: h,
+                          child: GestureDetector(
+                            onScaleStart: (_) => _w0 = rw,
+                            onScaleUpdate: (d) => setState(() {
+                              cx = (cx + d.focalPointDelta.dx / w)
+                                  .clamp(0.0, 1.0)
+                                  .toDouble();
+                              cy = (cy + d.focalPointDelta.dy / h)
+                                  .clamp(0.0, 1.0)
+                                  .toDouble();
+                              if (d.pointerCount > 1) {
+                                rw = (_w0 * d.scale).clamp(0.05, 1.0).toDouble();
+                              }
+                            }),
+                            child: Stack(children: [
+                              Positioned.fill(
+                                  child: Container(color: Colors.white)),
+                              Positioned(
+                                left: w - pageW,
+                                top: 0,
+                                width: pageW,
+                                height: h,
+                                child: Stack(fit: StackFit.expand, children: [
+                                  Image.file(File(widget.page),
+                                      fit: BoxFit.fill, cacheWidth: 1200),
+                                  const CustomPaint(
+                                      painter: _SheetGridPainter()),
+                                ]),
+                              ),
+                              if (expanded)
+                                Positioned(
+                                  left: 0,
+                                  top: 0,
+                                  width: w - pageW,
+                                  height: h,
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                        border: Border.all(
+                                            color: kAccent, width: 1.5)),
+                                  ),
+                                ),
+                              Positioned(
+                                left: cx * w - rw * w / 2,
+                                top: cy * h - rh / 2,
+                                width: rw * w,
+                                height: rh,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      border:
+                                          Border.all(color: kAccent, width: 2)),
+                                  child: Image.file(File(widget.receipt),
+                                      fit: BoxFit.fill),
+                                ),
+                              ),
+                            ]),
+                          ),
+                        ),
+                      );
+                    }),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(children: [
+                    const Text('الحجم'),
+                    Expanded(
+                      child: Slider(
+                          value: rw.clamp(0.05, 1.0).toDouble(),
+                          min: 0.05,
+                          max: 1,
+                          onChanged: (v) => setState(() => rw = v)),
+                    ),
+                  ]),
+                ),
+              ]),
+      ),
+    );
+  }
+}
+
+/// اختيار خانة من شيت ٣×٥ لمسح الإيصال اللي فيها من الصورة.
+class SheetCellPickerPage extends StatelessWidget {
+  final String path;
+  const SheetCellPickerPage({super.key, required this.path});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('امسح إيصال من الصورة')),
+      body: Column(children: [
+        const Padding(
+          padding: EdgeInsets.all(14),
+          child: Text('اضغط على الإيصال اللي عايز تمسحه من الصورة (الخانة بتاعته في الشيت ٣×٥).',
+              style: TextStyle(fontSize: 15)),
+        ),
+        Expanded(
+          child: FutureBuilder<({int w, int h})>(
+            future: File(path).readAsBytes().then(imageSize),
+            builder: (ctx, snap) {
+              if (!snap.hasData) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final sz = snap.data!;
+              final aspect = sz.h <= 0 ? 0.7 : sz.w / sz.h;
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: AspectRatio(
+                    aspectRatio: aspect,
+                    child: LayoutBuilder(builder: (ctx, bc) {
+                      return GestureDetector(
+                        onTapDown: (d) {
+                          final col = (d.localPosition.dx / bc.maxWidth * kSheetCols)
+                              .floor()
+                              .clamp(0, kSheetCols - 1);
+                          final row = (d.localPosition.dy / bc.maxHeight * kSheetRows)
+                              .floor()
+                              .clamp(0, kSheetRows - 1);
+                          Navigator.pop(context, (col: col, row: row));
+                        },
+                        child: Stack(fit: StackFit.expand, children: [
+                          Image.file(File(path), fit: BoxFit.fill),
+                          const CustomPaint(painter: _SheetGridPainter()),
+                        ]),
+                      );
+                    }),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+class _SheetGridPainter extends CustomPainter {
+  const _SheetGridPainter();
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.red.withValues(alpha: 0.75)
+      ..strokeWidth = 2;
+    for (var i = 1; i < kSheetCols; i++) {
+      final x = size.width * i / kSheetCols;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (var i = 1; i < kSheetRows; i++) {
+      final y = size.height * i / kSheetRows;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+    canvas.drawRect(Offset.zero & size, paint..style = PaintingStyle.stroke);
+  }
+
+  @override
+  bool shouldRepaint(_SheetGridPainter old) => false;
+}
+
 class ReceiptsScreen extends StatefulWidget {
   final Session session;
   const ReceiptsScreen({super.key, required this.session});
@@ -11777,6 +16687,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   final _searchCtrl = TextEditingController();
   String _ocrProgress = '';
   bool _ocrRunning = false;
+  String? _selected; // الصورة المحددة: الإيصال الجديد بيتحط جواها (خانة فاضية ٣×٥)
 
   Future<void> _toggleTag(String path) async {
     final hide = !noTags.contains(path);
@@ -11847,6 +16758,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   }
 
   /// تصوير بطاقة: وش وضهر بالماسح، بيتركّبوا على ورقة واحدة وتتحفظ كإيصال عادي في القايمة.
+  // زرار البطاقة اتشال من الإيصالات (البطاقة مكانها في الاسكنر) — الدالة متسابة لو رجعت
+  // ignore: unused_element
   Future<void> _addIdCard() async {
     if (!await askYesNo(context, 'تصوير بطاقة',
         'هتصوّر وش البطاقة الأول، وبعدين ضهرها، وهيتركبوا في صفحة واحدة تتحفظ هنا.',
@@ -11960,6 +16873,9 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   Future<void> _load() async {
     final d = await Store.draft();
     final t = await receiptTag(1000, widget.session);
+    if (await Store.refreshPdfForAccount(widget.session) && mounted) {
+      snack(context, 'ملف PDF الإيصالات اتعمل تاني بالبيانات الجديدة');
+    }
     final f = await Store.pdf();
     final used = await Store.pdfImgs();
     final fl = await Store.filter();
@@ -12024,6 +16940,12 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             title: const Text('معرض'),
             onTap: () => Navigator.pop(ctx, 'gallery'),
           ),
+          ListTile(
+            leading: const Icon(Icons.picture_as_pdf_rounded),
+            title: const Text('ملف PDF'),
+            subtitle: const Text('صفحاته تبقى صفحات ملف الإيصالات'),
+            onTap: () => Navigator.pop(ctx, 'pdf'),
+          ),
           const SizedBox(height: 8),
         ]),
       ),
@@ -12043,6 +16965,9 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       case 'gallery':
         await _addGallery();
         break;
+      case 'pdf':
+        await _openPdfIntoFile();
+        break;
     }
   }
 
@@ -12054,6 +16979,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   /// أو من اختيارك في أول مرة. ماسح جوجل بيصغّر الصورة الناتجة، فلو الأرقام الصغيرة بتضيع
   /// اختار كاميرا A2R.
   Future<void> _add() async {
+    if (_selected != null) {
+      await _addIntoSelected(gallery: false);
+      return;
+    }
     final engine = await Store.scanEngineReceipts();
     final perf = await Store.perfMode();
     if (!mounted) return;
@@ -12172,7 +17101,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       }
       final warn = stillQuad == null
           ? 'حدود الإيصال مش واضحة. الصورة كاملة محفوظة، افتح القص وحدد الأركان بإيدك'
-          : await qualityWarning(path);
+          : await qualityWarning(path, sheet: true);
       return A2RCamState(count: imgs.length, thumb: path, warning: warn);
     } catch (e, st) {
       AppLog.e('receipts.fastSave', e, st);
@@ -12200,6 +17129,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   /// من المعرض: منتقي الصور بتاع النظام مباشرة وتقدر تحدد أكتر من صورة.
   /// كل صورة بتتحفظ الأول، وبعدين شاشة التعديل بتفتح لكل واحدة (ارجع لتتخطاها وتفضل محفوظة).
   Future<void> _addGallery() async {
+    if (_selected != null) {
+      await _addIntoSelected(gallery: true);
+      return;
+    }
     await markPickTarget('receipts');
     List<XFile> xs;
     try {
@@ -12220,6 +17153,217 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       final savedPath = imgs[i];
       await _edit(i, tab: 2);
       await _ensureReceiptFiltered(i, savedPath);
+    }
+  }
+
+
+  void _toggleSelect(String path) {
+    setState(() => _selected = _selected == path ? null : path);
+    if (_selected != null) {
+      snack(context, 'الصورة دي محددة: الإيصال الجديد هينزل في مكان فاضي جواها وتقدر تتحكم في مكانه وحجمه');
+    }
+  }
+
+  /// إيصال واحد جديد (كاميرا/ماسح/معرض) جاهز يتحط جوه الصورة المحددة.
+  /// بيرجّع مساره بعد القص والفلتر، أو null لو اتلغى.
+  Future<String?> _captureOneReceipt({required bool gallery}) async {
+    String? raw;
+    var enhanced = false;
+    if (gallery) {
+      await markPickTarget('receipts');
+      try {
+        final x = await ImagePicker().pickImage(source: ImageSource.gallery);
+        raw = x?.path;
+      } catch (e, st) {
+        AppLog.e('receipts.oneGallery', e, st);
+        if (mounted) snack(context, 'تعذر فتح المعرض');
+        return null;
+      } finally {
+        await clearPickTarget();
+      }
+      _lastScanManual = true;
+    } else {
+      final engine = await Store.scanEngineReceipts();
+      final perf = await Store.perfMode();
+      if (!mounted) return null;
+      if (engine >= 1 && !_scannerFailed && perf != PerfMode.lite) {
+        final paths = await scanImages(context, 1,
+            mode: receiptScannerMode(filter, engine == 2),
+            camFallback: true,
+            profile: ImageQualityProfile.receipts);
+        if (paths.isNotEmpty) {
+          raw = paths.first;
+          enhanced = _lastScanEnhanced && !_lastScanManual;
+        } else if (!_scannerFailed) {
+          return null;
+        }
+      }
+      if (raw == null) {
+        if (!mounted || !await ensureCamera(context) || !mounted) return null;
+        String? shot;
+        await Navigator.push<void>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => A2RCameraScreen(
+              title: 'إيصال جديد',
+              receiptQuality: true,
+              single: true,
+              onShot: (p) async {
+                shot = p;
+                return const A2RCamState(close: true);
+              },
+            ),
+          ),
+        );
+        raw = shot;
+        _lastScanManual = true;
+      }
+    }
+    if (raw == null || !mounted) return null;
+    final saved = await persistImage(
+        raw, 'r_${DateTime.now().microsecondsSinceEpoch}.jpg',
+        filter: enhanced ? ScanFilter.original : filter,
+        applyNow: false,
+        keepOriginal: enhanced,
+        profile: ImageQualityProfile.receipts);
+    if (enhanced) await Store.setEnhanced(saved, true);
+    if (!mounted) {
+      await Store.archivePath(saved);
+      return null;
+    }
+    // نفس شاشة القص والفلتر بتاعة أي إيصال جديد، وبعدها يتركب جوه الشيت.
+    final out = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => EditorPage(path: saved, prefix: 'r_', initialTab: 2)),
+    );
+    if (out == kDelete || out == kRetake) {
+      await Store.archivePath(saved); // الموظف لغى: الصورة في «ملفاتي» مش بتتمسح
+      return null;
+    }
+    var path = out ?? saved;
+    if (out == null && !enhanced && filter != ScanFilter.original) {
+      try {
+        path = await renderEditedPage(
+            saved, 'r_', await Store.editOf(saved) ?? EditParams(filter: filter));
+      } catch (e, st) {
+        AppLog.e('receipts.oneFilter', e, st);
+        path = saved;
+      }
+    }
+    return path;
+  }
+
+  /// إضافة إيصال جوه الصورة المحددة: بينزل الأول في مكان فاضي، والموظف
+  /// يتحكم في مكانه وحجمه بالسحب؛ ولو مفيش مكان الصفحة بتكبر على جنب
+  /// وبييجي في العمود الجديد. النسخة اللي قبل الإضافة بتفضل في «ملفاتي».
+  Future<void> _addIntoSelected({required bool gallery}) async {
+    final target = _selected;
+    if (target == null || !imgs.contains(target)) return;
+    final receipt = await _captureOneReceipt(gallery: gallery);
+    if (receipt == null || !mounted) return;
+    final place =
+        await Navigator.push<({double cx, double cy, double w, bool expanded})>(
+            context,
+            MaterialPageRoute(
+                builder: (_) =>
+                    ReceiptPlaceScreen(page: target, receipt: receipt)));
+    if (!mounted) return;
+    if (place == null) {
+      await Store.archivePath(receipt);
+      if (mounted) snack(context, 'اتلغى، والإيصال اتحفظ في «ملفاتي»');
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final neu = await addReceiptAtPlacement(target, receipt,
+          cx: place.cx, cy: place.cy, w: place.w, expanded: place.expanded);
+      if (!mounted) return;
+      await Store.replaceInDraftArchiving(target, neu);
+      await Store.archivePath(receipt); // الإيصال لوحده يفضل في «ملفاتي» برضه
+      if (!mounted) return;
+      setState(() {
+        final i = imgs.indexOf(target);
+        if (i >= 0) imgs[i] = neu;
+        _selected = neu; // التحديد يفضل على نفس الصورة لو هيضيف تاني
+        built = null;
+      });
+      HapticFeedback.lightImpact();
+      snack(context,
+          place.expanded
+              ? 'الصفحة كبرت على جنب والإيصال اتضاف فيها، والنسخة اللي قبلها في «ملفاتي»'
+              : 'الإيصال اتضاف جوه الصورة، والنسخة اللي قبلها في «ملفاتي»');
+    } catch (e, st) {
+      AppLog.e('receipts.addInto', e, st);
+      await Store.archivePath(receipt);
+      if (mounted) snack(context, 'تعذر إضافة الإيصال جوه الصورة: ${errText(e)}');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  /// مسح إيصال واحد من جوه صورة شيت: بيختار الخانة من شبكة ٣×٥ وبيبيّضها،
+  /// والنسخة اللي قبل المسح بتفضل في «ملفاتي».
+  Future<void> _deleteReceiptFromImage(int i) async {
+    if (i < 0 || i >= imgs.length) return;
+    final target = imgs[i];
+    final cell = await Navigator.push<({int col, int row})>(
+      context,
+      MaterialPageRoute(builder: (_) => SheetCellPickerPage(path: target)),
+    );
+    if (cell == null || !mounted || !imgs.contains(target)) return;
+    final go = await askYesNo(context, 'مسح إيصال من الصورة؟',
+        'الإيصال اللي في الخانة دي هيتمسح من الصورة. النسخة اللي قبل المسح هتفضل في «ملفاتي».',
+        yes: 'امسح', no: 'إلغاء');
+    if (!go || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final neu = await clearSheetCell(target, cell.col, cell.row);
+      await Store.replaceInDraftArchiving(target, neu);
+      if (!mounted) return;
+      setState(() {
+        final j = imgs.indexOf(target);
+        if (j >= 0) imgs[j] = neu;
+        if (_selected == target) _selected = neu;
+        built = null;
+      });
+      snack(context, 'الإيصال اتمسح من الصورة، والنسخة اللي قبلها في «ملفاتي»');
+    } catch (e, st) {
+      AppLog.e('receipts.deleteCell', e, st);
+      if (mounted) snack(context, 'تعذر مسح الإيصال: ${errText(e)}');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  /// فتح ملف PDF من جوه البرنامج وإضافة صفحاته على ملف الإيصالات الموجود
+  /// (مش بيبدّله: الصفحات بتتزود في الآخر).
+  Future<void> _openPdfIntoFile() async {
+    String? pdf;
+    try {
+      pdf = await OpenedFiles.pickFile(pdfOnly: true);
+    } catch (e, st) {
+      AppLog.e('receipts.pickPdf', e, st);
+      if (mounted) snack(context, 'تعذر فتح اختيار ملف PDF');
+      return;
+    }
+    if (pdf == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final pages = await OpenedFiles.pdfPagesToReceiptImages([pdf]);
+      for (final pg in pages) {
+        await Store.addToDraft(pg);
+      }
+      if (!mounted) return;
+      setState(() {
+        imgs.addAll(pages);
+        built = null;
+      });
+      snack(context, 'اتضافت ${pages.length} صفحة من ملف PDF على الملف ده');
+    } catch (e) {
+      if (mounted) snack(context, 'تعذر فتح ملف PDF: ${errText(e)} (الملف في «ملفاتي»)');
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -12267,6 +17411,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     }
     setState(() {
       imgs.remove(path);
+      if (_selected == path) _selected = null;
       built = null;
     });
     final ctrl = messenger.showSnackBar(SnackBar(
@@ -12307,7 +17452,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       final f = await buildReceiptsPdf(widget.session, imgs, onProgress: (d, t) {
         if (mounted) setState(() => progress = '$d/$t');
       });
-      await Store.setPdf(f, List.of(imgs));
+      await Store.setPdf(f, List.of(imgs), widget.session.who);
       HapticFeedback.mediumImpact();
       if (mounted) setState(() => built = f);
     } catch (e) {
@@ -12371,6 +17516,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             brightness: keepManual ? (old?.brightness ?? 0) : style.brightness,
             sharp: keepManual ? (old?.sharp ?? 0) : style.sharp,
             levels: keepManual && old?.filter == style.filter ? old?.levels : null,
+            areas: old?.areas ?? const [],
           );
           final np = await renderEditedPage(p, 'r_', ep);
           await Store.replaceInDraft(p, np);
@@ -12458,6 +17604,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           if (!mounted) return false;
           setState(() {
             imgs[idx] = path;
+            if (_selected == old) _selected = path;
             built = null;
           });
         } catch (e) {
@@ -12489,8 +17636,14 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
 
   Widget _card(String path, int i, bool searching) {
     final cs = Theme.of(context).colorScheme;
+    final selected = _selected == path;
     return Card(
-      shape: kCardShape,
+      shape: selected
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(color: cs.primary, width: 2.5))
+          : kCardShape,
+      color: selected ? cs.primaryContainer : null,
       key: ValueKey(path),
       margin: const EdgeInsets.symmetric(vertical: 4),
       child: InkWell(
@@ -12534,7 +17687,13 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
               const SizedBox(width: 12),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Text('اضغط للمعاينة', style: TextStyle(color: Colors.grey)),
+                  Text('صفحة ${i + 1} من ${imgs.length}${selected ? ' • محددة' : ''}',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  Text(
+                      selected
+                          ? 'الإيصال الجديد هيتحط جوه الصورة دي'
+                          : 'اضغط للمعاينة، وحدّدها لو هتضيف إيصال جواها',
+                      style: const TextStyle(color: Colors.grey)),
                 ]),
               ),
               if (!searching)
@@ -12544,6 +17703,17 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                         padding: EdgeInsets.all(8), child: Icon(Icons.drag_handle_rounded))),
             ]),
             Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+              IconButton(
+                  tooltip: selected ? 'إلغاء تحديد الصورة' : 'تحديد الصورة للإضافة جواها',
+                  icon: Icon(selected
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded),
+                  color: selected ? cs.primary : null,
+                  onPressed: busy ? null : () => _toggleSelect(path)),
+              IconButton(
+                  tooltip: 'مسح إيصال من الصورة',
+                  icon: const Icon(Icons.grid_off_rounded),
+                  onPressed: busy ? null : () => _deleteReceiptFromImage(i)),
               IconButton(
                   tooltip: 'استخراج النص',
                   icon: const Icon(Icons.text_snippet_outlined),
@@ -12572,7 +17742,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('إيصالات الدفع (${imgs.length})')),
+      appBar: AppBar(
+          title: Text(imgs.isEmpty
+              ? 'إيصالات الدفع'
+              : 'إيصالات الدفع (${imgs.length} صفحة)')),
       body: Column(children: [
         Expanded(
           child: !loaded
@@ -12583,6 +17756,23 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                           ? const CircularProgressIndicator()
                           : const Text('لسه مفيش صور', style: TextStyle(fontSize: 16)))
                   : Column(children: [
+                      if (_selected != null && imgs.contains(_selected))
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                          child: Card(
+                            color: Theme.of(context).colorScheme.primaryContainer,
+                            child: ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.check_circle_rounded),
+                              title: Text(
+                                  'محدد صورة ${imgs.indexOf(_selected!) + 1}: «تصوير» أو «من المعرض» هيضيف الإيصال جواها في مكان فاضي وتتحكم في مكانه وحجمه، ولو مفيش مكان الصفحة هتكبر على جنب'),
+                              trailing: TextButton(
+                                onPressed: () => setState(() => _selected = null),
+                                child: const Text('إلغاء التحديد'),
+                              ),
+                            ),
+                          ),
+                        ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                         child: TextField(
@@ -12697,17 +17887,15 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                     label: const Text('من المعرض'),
                   ),
                 ),
-              ]),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                height: 42,
-                child: OutlinedButton.icon(
-                  onPressed: busy ? null : _addIdCard,
-                  icon: const Icon(Icons.badge_outlined, size: 18),
-                  label: const Text('تصوير بطاقة (وش وضهر في صفحة واحدة)'),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: busy ? null : _openPdfIntoFile,
+                    icon: const Icon(Icons.picture_as_pdf_rounded),
+                    label: const Text('افتح PDF'),
+                  ),
                 ),
-              ),
+              ]),
               const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
@@ -13316,15 +18504,520 @@ const kDocFilterOrder = <ScanFilter>[
   ScanFilter.enhance,
 ];
 
-/// الدخول للسكانر: startNew = مستند جديد فاضي (من كارت «سكانر» في الرئيسية)، غير كده قايمة المستندات.
+/// الدخول للسكانر: startNew = مستند جديد فاضي، غير كده رئيسية السكانر (زي CamScanner).
 class ScannerHome extends StatelessWidget {
   final bool startNew;
   final Session? session;
   const ScannerHome({super.key, this.startNew = false, this.session});
   @override
   Widget build(BuildContext context) =>
-      startNew ? ScanDocScreen(session: session, autoStart: true) : ScanDocsScreen(session: session);
+      startNew ? ScanDocScreen(session: session, autoStart: true) : ScanHomeScreen(session: session);
 }
+
+// ---------------------------------------------------------------------
+//  رئيسية السكانر (شكل CamScanner): بحث + أدوات + «الأخيرة» + زرار كاميرا
+// ---------------------------------------------------------------------
+
+/// تطبيع للبحث: من غير مسافات زيادة، والهمزات/التاء المربوطة/الألف المقصورة واحد، والإنجليزي صغير.
+String scanSearchNorm(String s) => s
+    .toLowerCase()
+    .replaceAll(RegExp('[أإآ]'), 'ا')
+    .replaceAll('ة', 'ه')
+    .replaceAll('ى', 'ي')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+/// الأحدث الأول (آخر تعديل، وبعده تاريخ الإنشاء).
+List<ScanDoc> scanHomeSorted(Iterable<ScanDoc> l) {
+  final r = l.toList();
+  r.sort((a, b) {
+    final c = b.updated.compareTo(a.updated);
+    return c != 0 ? c : b.created.compareTo(a.created);
+  });
+  return r;
+}
+
+/// البحث بالاسم (كل كلمة لازم تكون موجودة). بحث فاضي = الكل. النتيجة الأحدث الأول.
+List<ScanDoc> scanHomeFilter(Iterable<ScanDoc> l, String q) {
+  final words = scanSearchNorm(q).split(' ').where((w) => w.isNotEmpty).toList();
+  final r = words.isEmpty ? l : l.where((d) {
+    final n = scanSearchNorm(d.name);
+    return words.every(n.contains);
+  });
+  return scanHomeSorted(r);
+}
+
+/// التعليم (اختيار أكتر من مستند): ids بس، ومستند اتمسح بيطلع من التعليم لوحده.
+class ScanSelection {
+  final Set<String> ids = {};
+  bool get active => ids.isNotEmpty;
+  int get count => ids.length;
+  bool has(ScanDoc d) => ids.contains(d.id);
+  void toggle(ScanDoc d) => ids.contains(d.id) ? ids.remove(d.id) : ids.add(d.id);
+  void clear() => ids.clear();
+  void selectAll(Iterable<ScanDoc> l) => ids.addAll(l.map((e) => e.id));
+  void keepOnly(Iterable<ScanDoc> l) {
+    final ok = l.map((e) => e.id).toSet();
+    ids.removeWhere((e) => !ok.contains(e));
+  }
+
+  List<ScanDoc> of(Iterable<ScanDoc> l) => [for (final d in l) if (ids.contains(d.id)) d];
+}
+
+/// عدد المستندات اللي بتظهر في «الأخيرة».
+const kScanRecentCount = 10;
+
+class ScanHomeScreen extends StatefulWidget {
+  final Session? session;
+  final bool showAll; // «الكل» / «عرض الكل»: كل المستندات من غير الأدوات
+  const ScanHomeScreen({super.key, this.session, this.showAll = false});
+  @override
+  State<ScanHomeScreen> createState() => _ScanHomeScreenState();
+}
+
+class _ScanHomeScreenState extends State<ScanHomeScreen> {
+  List<ScanDoc>? docs;
+  String q = '';
+  final sel = ScanSelection();
+  final search = TextEditingController();
+  bool busy = false;
+  String? progress;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final l = await ScanDocs.all();
+    if (!mounted) return;
+    setState(() {
+      docs = scanHomeSorted(l);
+      sel.keepOnly(docs!);
+    });
+  }
+
+  String _date(int ms) {
+    final t = DateTime.fromMillisecondsSinceEpoch(ms);
+    return '${_two(t.day)}/${_two(t.month)}/${t.year}  ${_two(t.hour)}:${_two(t.minute)}';
+  }
+
+  Future<void> _go(Widget w) async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => w));
+    await _load();
+  }
+
+  /// مستند جديد: source = مصدر أول تصوير (null = المصدر المحفوظ)، card = بطاقة، ocr = يفتح النص بعد التصوير.
+  Future<void> _new({int? source, bool card = false, bool ocr = false}) => _go(ScanDocScreen(
+      session: widget.session, autoStart: true, startCard: card, startSource: source, startOcr: ocr));
+
+  Future<void> _open(ScanDoc d) => _go(ScanDocScreen(docId: d.id, session: widget.session));
+
+  Future<void> _all() => _go(ScanHomeScreen(session: widget.session, showAll: true));
+
+  /// «أدوات PDF»: تختار مستند وتفتح شاشة التصدير بتاعته (PDF أو صور، متوازن/الأصل، الاسم).
+  Future<void> _pdfTools() async {
+    final l = (docs ?? const <ScanDoc>[]).where((d) => d.pages.isNotEmpty).toList();
+    if (l.isEmpty) {
+      snack(context, 'لسه مفيش مستندات — صوّر مستند الأول');
+      return;
+    }
+    final d = await showModalBottomSheet<ScanDoc>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (c) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(c).size.height * .7),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text('اختار المستند اللي هتعمله PDF أو صور',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+            Flexible(
+              child: ListView(shrinkWrap: true, children: [
+                for (final x in l)
+                  ListTile(
+                    leading: _thumb(x, 40, 50),
+                    title: Text(x.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text('${x.pages.length} صفحة · ${_date(x.updated)}'),
+                    onTap: () => Navigator.pop(c, x),
+                  ),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+    if (d == null || !mounted) return;
+    await _go(ScanDocScreen(docId: d.id, session: widget.session, startExport: true));
+  }
+
+  void _toggle(ScanDoc d) => setState(() => sel.toggle(d));
+
+  Future<void> _renameSel() async {
+    final l = sel.of(docs ?? const []);
+    if (l.length != 1) return;
+    final d = l.first;
+    final n = await askScanName(context, d.name);
+    if (n == null) return;
+    d.name = n;
+    d.updated = DateTime.now().millisecondsSinceEpoch;
+    await ScanDocs.put(d);
+    sel.clear();
+    await _load();
+  }
+
+  /// مشاركة المتعلّم: كل مستند PDF (متوازن) زي «تصدير» بالظبط، والـ PDF بيتحفظ مع المستند.
+  Future<void> _shareSel() async {
+    final l = sel.of(docs ?? const []).where((d) => d.pages.isNotEmpty).toList();
+    if (l.isEmpty || busy) return;
+    setState(() {
+      busy = true;
+      progress = 'بنعمل الـ PDF...';
+    });
+    final out = <String>[];
+    try {
+      for (var i = 0; i < l.length; i++) {
+        final d = l[i];
+        if (mounted) setState(() => progress = 'بنعمل الـ PDF ${i + 1}/${l.length}');
+        final f = await buildScanPdf(d, balanced: true, realCardSize: true);
+        if (!d.pdfs.contains(f.path)) {
+          d.pdfs.add(f.path);
+          await ScanDocs.put(d);
+        }
+        out.add(f.path);
+      }
+    } catch (e, st) {
+      AppLog.e('scanHome.share', e, st);
+      if (mounted) snack(context, errText(e));
+    }
+    if (mounted) {
+      setState(() {
+        busy = false;
+        progress = null;
+      });
+    }
+    if (out.isEmpty || !mounted) return;
+    final sent = await shareFiles(context, out);
+    final s = widget.session;
+    if (sent && s != null) {
+      for (final d in l) {
+        await Store.addLog(s, 'scan', '${d.name} · ${d.pages.length} صفحة · PDF');
+      }
+    }
+  }
+
+  /// مسح المتعلّم بعد تأكيد (مفيش مسح تلقائي خالص).
+  Future<void> _deleteSel() async {
+    final l = sel.of(docs ?? const []);
+    if (l.isEmpty) return;
+    final ok = await askYesNo(
+        context,
+        l.length == 1 ? 'مسح المستند؟' : 'مسح ${l.length} مستندات؟',
+        l.length == 1
+            ? '«${l.first.name}» (${l.first.pages.length} صفحة${l.first.pdfs.isEmpty ? '' : ' + الـ PDF'}) هيتمسح نهائي.'
+            : '${l.map((e) => '«${e.name}»').join('، ')}\nهيتمسحوا نهائي بصفحاتهم والـ PDF بتاعهم.',
+        yes: 'امسح',
+        no: 'لا');
+    if (!ok) return;
+    for (final d in l) {
+      await ScanDocs.remove(d);
+    }
+    sel.clear();
+    await _load();
+  }
+
+  Widget _thumb(ScanDoc d, double w, double h) {
+    final cs = Theme.of(context).colorScheme;
+    final first = d.pages.isEmpty ? null : d.pages.first.path;
+    return SizedBox(
+      width: w,
+      height: h,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: first != null && File(first).existsSync()
+            ? Image.file(File(first), fit: BoxFit.cover, cacheWidth: 200, gaplessPlayback: true)
+            : ColoredBox(
+                color: cs.surfaceContainerHighest,
+                child: Icon(d.isCard ? Icons.badge_rounded : Icons.description_rounded,
+                    color: cs.onSurfaceVariant)),
+      ),
+    );
+  }
+
+  Widget _tile(IconData ic, String t, VoidCallback onTap) {
+    final cs = Theme.of(context).colorScheme;
+    return InkWell(
+      onTap: busy ? null : onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            width: 58,
+            height: 58,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: cs.surfaceContainerHighest,
+              border: Border.all(color: kAccent.withAlpha(70)),
+            ),
+            child: Icon(ic, color: kAccent, size: 28),
+          ),
+          const SizedBox(height: 6),
+          FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(t, maxLines: 1, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+        ]),
+      ),
+    );
+  }
+
+  Widget _tools() {
+    final tiles = <Widget>[
+      _tile(Icons.document_scanner_rounded, 'المسح الضوئي', () => _new()),
+      _tile(Icons.photo_library_rounded, 'استيراد صور', () => _new(source: 3)),
+      _tile(Icons.picture_as_pdf_rounded, 'أدوات PDF', _pdfTools),
+      _tile(Icons.badge_rounded, 'بطاقة ID', () => _new(card: true)),
+      _tile(Icons.text_snippet_rounded, 'استخراج النص', () => _new(ocr: true)),
+      _tile(Icons.grid_view_rounded, 'الكل', _all),
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+      child: Column(children: [
+        for (var r = 0; r < tiles.length; r += 3)
+          Row(children: [
+            for (var i = r; i < r + 3; i++) Expanded(child: i < tiles.length ? tiles[i] : const SizedBox()),
+          ]),
+      ]),
+    );
+  }
+
+  Widget _row(ScanDoc d) {
+    final cs = Theme.of(context).colorScheme;
+    final on = sel.has(d);
+    return Material(
+      color: on ? kAccent.withAlpha(40) : Colors.transparent,
+      child: InkWell(
+        onTap: busy ? null : () => sel.active ? _toggle(d) : _open(d),
+        onLongPress: busy ? null : () => _toggle(d),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+          child: Row(children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(color: cs.outlineVariant),
+              ),
+              child: Padding(padding: const EdgeInsets.all(1), child: _thumb(d, 62, 78)),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(d.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                Row(children: [
+                  if (d.isCard) ...[
+                    Icon(Icons.badge_rounded, size: 15, color: kAccent),
+                    const SizedBox(width: 4),
+                  ],
+                  Text('${d.pages.length}', style: TextStyle(color: cs.onSurfaceVariant)),
+                  const SizedBox(width: 3),
+                  Icon(Icons.filter_none_rounded, size: 14, color: cs.onSurfaceVariant),
+                  if (d.pdfs.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    Text('PDF', style: TextStyle(fontSize: 11, color: kAccent, fontWeight: FontWeight.bold)),
+                  ],
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text('|', style: TextStyle(color: cs.outlineVariant)),
+                  ),
+                  Flexible(
+                    child: Text(_date(d.updated),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textDirection: TextDirection.ltr,
+                        style: TextStyle(color: cs.onSurfaceVariant)),
+                  ),
+                ]),
+              ]),
+            ),
+            Checkbox(
+              value: on,
+              activeColor: kAccent,
+              checkColor: Colors.black,
+              onChanged: busy ? null : (_) => _toggle(d),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final all = docs;
+    final searching = q.trim().isNotEmpty;
+    final list = all == null
+        ? null
+        : searching
+            ? scanHomeFilter(all, q)
+            : (widget.showAll ? all : all.take(kScanRecentCount).toList());
+    final selecting = sel.active;
+    return PopScope(
+      canPop: !selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && selecting) setState(sel.clear);
+      },
+      child: Scaffold(
+        appBar: selecting
+            ? AppBar(
+                leading: IconButton(
+                    tooltip: 'إلغاء التعليم',
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => setState(sel.clear)),
+                title: Text('${sel.count} متعلّم'),
+                actions: [
+                  IconButton(
+                      tooltip: 'علّم الكل',
+                      icon: const Icon(Icons.select_all_rounded),
+                      onPressed: list == null ? null : () => setState(() => sel.selectAll(list))),
+                  if (sel.count == 1)
+                    IconButton(
+                        tooltip: 'تغيير الاسم',
+                        icon: const Icon(Icons.edit_rounded),
+                        onPressed: busy ? null : _renameSel),
+                  IconButton(
+                      tooltip: 'مشاركة PDF',
+                      icon: const Icon(Icons.ios_share_rounded),
+                      onPressed: busy ? null : _shareSel),
+                  IconButton(
+                      tooltip: 'مسح',
+                      icon: Icon(Icons.delete_rounded, color: cs.error),
+                      onPressed: busy ? null : _deleteSel),
+                ],
+              )
+            : AppBar(title: Text(widget.showAll ? 'كل المستندات' : 'سكانر')),
+        floatingActionButton: selecting
+            ? null
+            : FloatingActionButton.large(
+                tooltip: 'مستند جديد بالكاميرا',
+                shape: const CircleBorder(),
+                backgroundColor: kAccent,
+                foregroundColor: Colors.black,
+                onPressed: busy ? null : () => _new(),
+                child: const Icon(Icons.photo_camera_rounded, size: 40),
+              ),
+        body: SafeArea(
+          child: Column(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+              child: TextField(
+                controller: search,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: 'بحث',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: searching
+                      ? IconButton(
+                          tooltip: 'مسح البحث',
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => setState(() {
+                                search.clear();
+                                q = '';
+                              }))
+                      : null,
+                  filled: true,
+                  fillColor: cs.surfaceContainerHighest,
+                  isDense: true,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+                ),
+                onChanged: (v) => setState(() => q = v),
+              ),
+            ),
+            if (busy)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                child: Column(children: [
+                  if (progress != null) Text(progress!, style: const TextStyle(fontSize: 12)),
+                  const LinearProgressIndicator(),
+                ]),
+              ),
+            Expanded(
+              child: list == null
+                  ? const Center(child: CircularProgressIndicator())
+                  : ListView(
+                      padding: const EdgeInsets.only(bottom: 120),
+                      children: [
+                        if (!widget.showAll && !searching) _tools(),
+                        if (!widget.showAll && !searching) const SizedBox(height: 4),
+                        Container(
+                          decoration: BoxDecoration(
+                            color: cs.surfaceContainerLow,
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+                          ),
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 6, 8, 4),
+                              child: Row(children: [
+                                Expanded(
+                                  child: Text(
+                                      searching
+                                          ? 'نتايج البحث (${list.length})'
+                                          : (widget.showAll ? 'كل المستندات (${all!.length})' : 'الأخيرة'),
+                                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                                ),
+                                if (!widget.showAll && !searching && all!.isNotEmpty)
+                                  TextButton(
+                                    onPressed: busy ? null : _all,
+                                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                      Text('عرض الكل (${all.length})'),
+                                      const Icon(Icons.chevron_left_rounded),
+                                    ]),
+                                  ),
+                              ]),
+                            ),
+                            if (list.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 40),
+                                child: Center(
+                                  child: Text(
+                                      searching
+                                          ? 'مفيش نتايج'
+                                          : 'لسه مفيش مستندات — دوس الكاميرا أو «المسح الضوئي»',
+                                      style: TextStyle(color: cs.onSurfaceVariant)),
+                                ),
+                              )
+                            else
+                              for (final d in list) _row(d),
+                          ]),
+                        ),
+                      ],
+                    ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// المظهر بتاع التطبيق (للاختبارات واللقطات).
+ThemeData appThemeFor(Brightness b) => _theme(b);
 
 // ---------------------------------------------------------------------
 //  قايمة المستندات
@@ -13502,7 +19195,18 @@ class ScanDocScreen extends StatefulWidget {
   final Session? session;
   final bool autoStart; // يفتح التصوير على طول (مستند جديد)
   final bool startCard; // مستند جديد = بطاقة (وش وضهر)
-  const ScanDocScreen({super.key, this.docId, this.session, this.autoStart = false, this.startCard = false});
+  final int? startSource; // أول تصوير بمصدر معيّن (3 = المعرض) من غير ما يغيّر المصدر المحفوظ
+  final bool startOcr; // بعد أول تصوير يفتح «النص» على طول (أداة «استخراج النص»)
+  final bool startExport; // مستند موجود: يفتح شاشة التصدير على طول (أداة «أدوات PDF»)
+  const ScanDocScreen(
+      {super.key,
+      this.docId,
+      this.session,
+      this.autoStart = false,
+      this.startCard = false,
+      this.startSource,
+      this.startOcr = false,
+      this.startExport = false});
   @override
   State<ScanDocScreen> createState() => _ScanDocScreenState();
 }
@@ -13516,6 +19220,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
   bool busy = false;
   String? progress;
   int cur = 0;
+  String? _selectedPath; // الصورة المحددة: الإضافة الجديدة بتتحط جواها (خانة فاضية ٣×٥)
   final pager = PageController();
   final Map<String, double> _aspect = {}; // عرض/طول كل صفحة (للعلامات)
 
@@ -13556,8 +19261,11 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
         if (d.isCard) {
           await _captureCard();
         } else {
-          await _capture();
+          await _capture(forceSource: widget.startSource);
+          if (widget.startOcr && mounted && pages.isNotEmpty) await _ocr();
         }
+      } else if (widget.startExport && mounted && d.pages.isNotEmpty) {
+        await _export();
       }
     } catch (e, st) {
       AppLog.e('scanner.init', e, st);
@@ -14103,7 +19811,8 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
               contrast: e.contrast,
               brightness: e.brightness,
               sharp: e.sharp,
-              levels: e.levels));
+              levels: e.levels,
+              areas: [for (final ar in e.areas) ar.turned(true)]));
       final a = _aspect[pg.path];
       pg.marks = [
         for (final m in pg.marks) m.copy(cx: 1 - m.cy, cy: m.cx, w: a == null ? m.w : (m.w * a).clamp(.03, 1.0).toDouble())
@@ -14128,6 +19837,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     final at = pages.indexOf(pg);
     if (at < 0) return;
     pages.removeAt(at);
+    if (_selectedPath == pg.path) _selectedPath = null;
     ScanDocs.hold.add(pg.path);
     cur = cur.clamp(0, math.max(0, pages.length - 1));
     await _persist();
@@ -14172,6 +19882,184 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     cur = b;
     await _persist();
     if (mounted) _goto(b);
+  }
+
+
+  // ---------- تعديل جوه الصورة (زي ملف الإيصالات) ----------
+
+  void _toggleSelectPage(ScanPage pg) {
+    setState(() => _selectedPath = _selectedPath == pg.path ? null : pg.path);
+    if (_selectedPath != null) {
+      snack(context, 'الصورة دي محددة: الإضافة الجديدة هتنزل في مكان فاضي جواها وتقدر تتحكم في مكانها وحجمها');
+    }
+  }
+
+  /// صورة واحدة جديدة بمصدر التصوير المختار، جاهزة تتحط جوه الصورة المحددة.
+  Future<String?> _captureOneScanImage() async {
+    String? raw;
+    var enhanced = false;
+    if (source == 3) {
+      await markPickTarget('scanner');
+      try {
+        final x = await ImagePicker().pickImage(source: ImageSource.gallery);
+        raw = x?.path;
+      } catch (e, st) {
+        AppLog.e('scanner.oneGallery', e, st);
+        if (mounted) snack(context, 'تعذر فتح المعرض');
+        return null;
+      } finally {
+        await clearPickTarget();
+      }
+      _lastScanManual = true;
+    } else if (source == 0 || await _googleRecentlyFailed()) {
+      if (!mounted || !await ensureCamera(context) || !mounted) return null;
+      String? shot;
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => A2RCameraScreen(
+            title: 'سكانر',
+            receiptQuality: true,
+            single: true,
+            autoOrient: true,
+            onShot: (p) async {
+              shot = p;
+              return const A2RCamState(close: true);
+            },
+          ),
+        ),
+      );
+      raw = shot;
+      _lastScanManual = true;
+    } else {
+      final got = await scanImages(context, 1,
+          mode: source == 2 ? ScannerMode.full : ScannerMode.base,
+          camFallback: true,
+          profile: ImageQualityProfile.receipts,
+          retryFailed: true);
+      if (got.isEmpty) return null;
+      raw = got.first;
+      enhanced = _lastScanEnhanced && !_lastScanManual;
+    }
+    if (raw == null || !mounted) return null;
+    final saved = await _persistShot(raw);
+    if (enhanced) await Store.setEnhanced(saved, true);
+    if (!mounted) {
+      await Store.archivePath(saved);
+      return null;
+    }
+    final out = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => EditorPage(path: saved, prefix: 'scan_', initialTab: 2)),
+    );
+    if (out == kDelete || out == kRetake) {
+      await Store.archivePath(saved);
+      return null;
+    }
+    var path = out ?? saved;
+    if (out == null && !enhanced && sel != ScanFilter.original) {
+      try {
+        path = await renderEditedPage(saved, 'scan_', EditParams(filter: sel));
+      } catch (e, st) {
+        AppLog.e('scanner.oneFilter', e, st);
+        path = saved;
+      }
+    }
+    return path;
+  }
+
+  /// زرار + في السكانر: لو في صورة محددة الإضافة بتتحط جواها،
+  /// ولو مفيش تحديد تبقى صفحة جديدة زي الأول بالظبط.
+  Future<void> _addPageOrIntoSelected() async {
+    final target = _selectedPath;
+    if (target == null || !pages.any((e) => e.path == target)) {
+      if (doc!.isCard) {
+        await _captureCard();
+      } else {
+        await _capture();
+      }
+      return;
+    }
+    final added = await _captureOneScanImage();
+    if (added == null || !mounted) return;
+    final place =
+        await Navigator.push<({double cx, double cy, double w, bool expanded})>(
+            context,
+            MaterialPageRoute(
+                builder: (_) =>
+                    ReceiptPlaceScreen(page: target, receipt: added)));
+    if (!mounted) return;
+    if (place == null) {
+      await Store.archivePath(added);
+      if (mounted) snack(context, 'اتلغى، والصورة اتحفظت في «ملفاتي»');
+      return;
+    }
+    _setBusy(true, 'بنضيف جوه الصورة...');
+    try {
+      final neu = await addReceiptAtPlacement(target, added,
+          cx: place.cx,
+          cy: place.cy,
+          w: place.w,
+          expanded: place.expanded,
+          prefix: 'scan_');
+      if (!mounted) return;
+      final pg = pages.firstWhere((e) => e.path == target);
+      pg.path = neu;
+      _selectedPath = neu;
+      await _persist();
+      await Store.archivePath(target); // النسخة اللي قبل الإضافة في «ملفاتي»
+      await Store.archivePath(added);
+      if (mounted) {
+        setState(() {});
+        _goto(pages.indexOf(pg));
+        snack(
+            context,
+            place.expanded
+                ? 'الصفحة كبرت على جنب واتضافت فيها، والنسخة اللي قبلها في «ملفاتي»'
+                : 'اتضافت جوه الصورة، والنسخة اللي قبلها في «ملفاتي»');
+      }
+    } catch (e, st) {
+      AppLog.e('scanner.addInto', e, st);
+      await Store.archivePath(added);
+      if (mounted) snack(context, 'تعذر الإضافة جوه الصورة: ${errText(e)}');
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  /// مسح جزء من صورة في السكانر: اختيار خانة من شبكة ٣×٥ وتبييضها،
+  /// والنسخة اللي قبل المسح بتفضل في «ملفاتي».
+  Future<void> _deleteFromScanImage() async {
+    if (pages.isEmpty || busy) return;
+    final pg = pages[cur.clamp(0, pages.length - 1)];
+    final target = pg.path;
+    final cell = await Navigator.push<({int col, int row})>(
+      context,
+      MaterialPageRoute(builder: (_) => SheetCellPickerPage(path: target)),
+    );
+    if (cell == null || !mounted || !pages.contains(pg)) return;
+    final go = await askYesNo(context, 'مسح من الصورة؟',
+        'اللي في الخانة دي هيتمسح من الصورة. النسخة اللي قبل المسح هتفضل في «ملفاتي».',
+        yes: 'امسح', no: 'إلغاء');
+    if (!go || !mounted) return;
+    _setBusy(true, 'بنمسح من الصورة...');
+    try {
+      final neu = await clearSheetCell(target, cell.col, cell.row, prefix: 'scan_');
+      pg.path = neu;
+      if (_selectedPath == target) _selectedPath = neu;
+      await _persist();
+      await Store.archivePath(target);
+      if (mounted) {
+        setState(() {});
+        snack(context, 'اتمسح من الصورة، والنسخة اللي قبلها في «ملفاتي»');
+      }
+    } catch (e, st) {
+      AppLog.e('scanner.deleteCell', e, st);
+      if (mounted) snack(context, 'تعذر المسح من الصورة: ${errText(e)}');
+    } finally {
+      _setBusy(false);
+    }
   }
 
   // ---------- الفلتر ----------
@@ -14304,6 +20192,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     try {
       if (opt.pdf) {
         final f = await buildScanPdf(d, balanced: opt.balanced, realCardSize: opt.realCard,
+            cutLines: opt.cutLines,
             onProgress: (a, b) {
           if (mounted) setState(() => progress = 'بنعمل الـ PDF $a/$b');
         });
@@ -14474,6 +20363,23 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                       const LinearProgressIndicator(),
                     ]),
                   ),
+                if (_selectedPath != null && pages.any((e) => e.path == _selectedPath))
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                    child: Card(
+                      color: cs.primaryContainer,
+                      child: ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.check_circle_rounded),
+                        title: Text(
+                            'محدد صورة ${pages.indexWhere((e) => e.path == _selectedPath) + 1}: زرار + هيضيف جواها في مكان فاضي وتتحكم في مكانه وحجمه، ولو مفيش مكان الصفحة هتكبر على جنب'),
+                        trailing: TextButton(
+                          onPressed: () => setState(() => _selectedPath = null),
+                          child: const Text('إلغاء التحديد'),
+                        ),
+                      ),
+                    ),
+                  ),
                 if (pages.isNotEmpty) _strip(cs, d),
                 if (pages.isNotEmpty)
                   Padding(
@@ -14497,6 +20403,13 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                       }),
                       _tool(Icons.text_snippet_rounded, 'النص', _ocr),
                       _tool(Icons.draw_rounded, 'توقيع', _sign),
+                      _tool(
+                          _selectedPath == pages[cur].path
+                              ? Icons.check_circle_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          'تحديد',
+                          () => _toggleSelectPage(pages[cur])),
+                      _tool(Icons.grid_off_rounded, 'مسح من الصورة', _deleteFromScanImage),
                       _tool(Icons.delete_outline_rounded, 'حذف', () => _removePage(pages[cur]), color: cs.error),
                     ]),
                   ),
@@ -14573,6 +20486,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                 index: i,
                 child: GestureDetector(
                   onTap: () => _goto(i),
+                  onLongPress: busy ? null : () => _toggleSelectPage(pages[i]),
                   child: Container(
                     width: 56,
                     margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
@@ -14593,6 +20507,12 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                             child: Text('${i + 1}', style: const TextStyle(color: Colors.white, fontSize: 11)),
                           ),
                         ),
+                        if (_selectedPath == pages[i].path)
+                          const PositionedDirectional(
+                            top: 0,
+                            start: 0,
+                            child: Icon(Icons.check_circle_rounded, color: Colors.green, size: 20),
+                          ),
                       ]),
                     ),
                   ),
@@ -14604,7 +20524,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 8),
               child: InkWell(
-                onTap: busy ? null : (d.isCard ? _captureCard : () => _capture()),
+                onTap: busy ? null : _addPageOrIntoSelected,
                 borderRadius: BorderRadius.circular(8),
                 child: Container(
                   width: 56,
@@ -14780,8 +20700,9 @@ class _DocFilterSheetState extends State<_DocFilterSheet> {
 // ---------------------------------------------------------------------
 class ScanExportOptions {
   final String name;
-  final bool pdf, balanced, realCard;
-  const ScanExportOptions(this.name, {this.pdf = true, this.balanced = true, this.realCard = true});
+  final bool pdf, balanced, realCard, cutLines;
+  const ScanExportOptions(this.name,
+      {this.pdf = true, this.balanced = true, this.realCard = true, this.cutLines = false});
 }
 
 class _ExportSheet extends StatefulWidget {
@@ -14795,7 +20716,15 @@ class _ExportSheet extends StatefulWidget {
 
 class _ExportSheetState extends State<_ExportSheet> {
   late final name = TextEditingController(text: widget.name);
-  bool pdf = true, balanced = true, realCard = true;
+  bool pdf = true, balanced = true, realCard = true, cutLines = false;
+
+  @override
+  void initState() {
+    super.initState();
+    cardCutLinesSetting().then((v) {
+      if (mounted) setState(() => cutLines = v);
+    });
+  }
 
   @override
   void dispose() {
@@ -14834,6 +20763,18 @@ class _ExportSheetState extends State<_ExportSheet> {
             if (widget.card && pdf)
               _seg<bool>('البطاقة', realCard, const [(true, 'مقاسها الحقيقي'), (false, 'ملء الصفحة')],
                   (v) => realCard = v),
+            if (widget.card && pdf && realCard)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text('خطوط القص', style: TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: const Text('خط متقطع حوالين الوش والضهر على المقاس الحقيقي بالظبط علشان القص'),
+                value: cutLines,
+                onChanged: (v) {
+                  setState(() => cutLines = v);
+                  setCardCutLinesSetting(v);
+                },
+              ),
             const SizedBox(height: 6),
             Text(
                 balanced
@@ -14851,7 +20792,7 @@ class _ExportSheetState extends State<_ExportSheet> {
                 onPressed: () => Navigator.pop(
                     context,
                     ScanExportOptions(scanSafeName(name.text),
-                        pdf: pdf, balanced: balanced, realCard: realCard)),
+                        pdf: pdf, balanced: balanced, realCard: realCard, cutLines: cutLines)),
                 icon: const Icon(Icons.ios_share_rounded),
                 label: const Text('مشاركة', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
@@ -14868,6 +20809,37 @@ class _ExportSheetState extends State<_ExportSheet> {
 // ---------------------------------------------------------------------
 const kIdCardLongMm = 85.6, kIdCardShortMm = 53.98;
 double _mm(double v) => v * 72 / 25.4;
+
+/// «خطوط القص» في PDF البطاقة (مقاسها الحقيقي): اختيار محفوظ، الافتراضي مقفول.
+Future<bool> cardCutLinesSetting() async {
+  try {
+    return (await SharedPreferences.getInstance()).getBool('cardCutLines') ?? false;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<void> setCardCutLinesSetting(bool v) async {
+  try {
+    await (await SharedPreferences.getInstance()).setBool('cardCutLines', v);
+  } catch (_) {}
+}
+
+/// خط قص متقطع على حدود الوش بالظبط (فوق الصورة، رفيع) — القص عليه بيطلع المقاس الحقيقي.
+pw.Widget _pdfCutFrame(pw.Widget child, double w, double h) => pw.SizedBox(
+      width: w,
+      height: h,
+      child: pw.Stack(children: [
+        pw.Positioned.fill(child: child),
+        pw.Positioned.fill(
+          child: pw.Container(
+            decoration: pw.BoxDecoration(
+              border: pw.Border.all(color: PdfColors.grey700, width: 0.6, style: pw.BorderStyle.dashed),
+            ),
+          ),
+        ),
+      ]),
+    );
 
 /// مقاس صورة داخل صفحة PDF: [contain] جوه المساحة المتاحة.
 ({double w, double h}) scanFit(double iw, double ih, double bw, double bh) {
@@ -14900,7 +20872,10 @@ pw.Widget _pdfMarked(pw.ImageProvider img, double w, double h, List<(pw.ImagePro
 /// بطاقة (صفحتين): صفحة A4 واحدة فيها الوش والضهر بنفس المقاس (حقيقي 85.6 مم أو ملء الصفحة).
 /// العلامات (توقيع/ختم) بتترسم طبقة فوق الصورة في الـ PDF بس. الملف بيتحفظ في مجلد المستند.
 Future<File> buildScanPdf(ScanDoc d,
-    {bool balanced = true, bool realCardSize = true, void Function(int, int)? onProgress}) async {
+    {bool balanced = true,
+    bool realCardSize = true,
+    bool? cutLines,
+    void Function(int, int)? onProgress}) async {
   final doc = pw.Document(title: d.name);
   Future<Uint8List> pageBytes(String p) async {
     final b = await File(p).readAsBytes();
@@ -14937,6 +20912,12 @@ Future<File> buildScanPdf(ScanDoc d,
         sizes[i] = f.$2 >= f.$3 ? (w: long, h: long * f.$3 / f.$2) : (w: long * f.$2 / f.$3, h: long);
       }
     }
+    final cut = realCardSize && (cutLines ?? await cardCutLinesSetting());
+    pw.Widget face(int i) {
+      final m = _pdfMarked(faces[i].$1, sizes[i].w, sizes[i].h, faces[i].$4);
+      return cut ? _pdfCutFrame(m, sizes[i].w, sizes[i].h) : m;
+    }
+
     doc.addPage(pw.Page(
       pageFormat: fmt,
       margin: pw.EdgeInsets.all(_mm(15)),
@@ -14944,9 +20925,9 @@ Future<File> buildScanPdf(ScanDoc d,
         mainAxisAlignment: realCardSize ? pw.MainAxisAlignment.start : pw.MainAxisAlignment.spaceEvenly,
         children: [
           if (realCardSize) pw.SizedBox(height: _mm(20)),
-          pw.Center(child: _pdfMarked(faces[0].$1, sizes[0].w, sizes[0].h, faces[0].$4)),
+          pw.Center(child: face(0)),
           pw.SizedBox(height: gap),
-          pw.Center(child: _pdfMarked(faces[1].$1, sizes[1].w, sizes[1].h, faces[1].$4)),
+          pw.Center(child: face(1)),
         ],
       ),
     ));
