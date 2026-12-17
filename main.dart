@@ -6425,16 +6425,69 @@ Future<void> showOcrTextSheet(BuildContext context, String path,
   );
 }
 
+/// عارض صورة بالتكبير (نقرتين/قرصة). لو [pages] فيها أكتر من صورة،
+/// السحب بصباع يمين وشمال بيفتح باقي صور الملف (والتكبير شغال على كل صورة).
 class ZoomPage extends StatefulWidget {
   final Widget child;
-  const ZoomPage({super.key, required this.child});
+  final List<Widget>? pages; // كل صور الملف بالترتيب (اختياري)
+  final int initialIndex;
+  const ZoomPage({super.key, required this.child, this.pages, this.initialIndex = 0});
   @override
   State<ZoomPage> createState() => _ZoomPageState();
 }
 
 class _ZoomPageState extends State<ZoomPage> {
+  late final PageController _pc;
+  late int _idx;
+
+  @override
+  void initState() {
+    super.initState();
+    final n = widget.pages?.length ?? 1;
+    _idx = widget.initialIndex.clamp(0, n - 1);
+    _pc = PageController(initialPage: _idx);
+  }
+
+  @override
+  void dispose() {
+    _pc.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = widget.pages;
+    final multi = pages != null && pages.length > 1;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: multi ? Text('${_idx + 1} / ${pages.length}', textDirection: TextDirection.ltr) : null,
+      ),
+      body: multi
+          ? PageView.builder(
+              controller: _pc,
+              itemCount: pages.length,
+              onPageChanged: (i) => setState(() => _idx = i),
+              itemBuilder: (_, i) => _ZoomChild(child: pages[i]),
+            )
+          : _ZoomChild(child: widget.child),
+    );
+  }
+}
+
+class _ZoomChild extends StatefulWidget {
+  final Widget child;
+  const _ZoomChild({required this.child});
+  @override
+  State<_ZoomChild> createState() => _ZoomChildState();
+}
+
+class _ZoomChildState extends State<_ZoomChild> {
   final _tc = TransformationController();
   Offset _tap = Offset.zero;
+  bool _zoomed = false; // متكبرة: السحب بيحرّك الصورة، طبيعية: السحب بيقلّب صور الملف
   static const _zoom = 2.5;
 
   @override
@@ -6447,29 +6500,32 @@ class _ZoomPageState extends State<ZoomPage> {
   void _toggle() {
     if (_tc.value.getMaxScaleOnAxis() > 1.05) {
       _tc.value = Matrix4.identity();
+      setState(() => _zoomed = false);
     } else {
       final tx = -_tap.dx * (_zoom - 1), ty = -_tap.dy * (_zoom - 1);
       _tc.value = Matrix4(_zoom, 0, 0, 0, 0, _zoom, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1);
+      setState(() => _zoomed = true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final w = MediaQuery.of(context).size.width;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onDoubleTapDown: (d) => _tap = d.localPosition,
-        onDoubleTap: _toggle,
-        child: InteractiveViewer(
-          transformationController: _tc,
-          constrained: false,
-          minScale: 1,
-          maxScale: 6,
-          child: SizedBox(width: w, child: widget.child),
-        ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onDoubleTapDown: (d) => _tap = d.localPosition,
+      onDoubleTap: _toggle,
+      child: InteractiveViewer(
+        transformationController: _tc,
+        constrained: false,
+        minScale: 1,
+        maxScale: 6,
+        panEnabled: _zoomed,
+        onInteractionUpdate: (_) {
+          final z = _tc.value.getMaxScaleOnAxis() > 1.05;
+          if (z != _zoomed) setState(() => _zoomed = z);
+        },
+        child: SizedBox(width: w, child: widget.child),
       ),
     );
   }
@@ -8661,6 +8717,51 @@ class OpenedFiles {
     }
   }
 
+  /// ملف أو صورة من مختار النظام → صفحات سكانر محفوظة زي ما هي بالظبط
+  /// (PDF: كل صفحة صفحة سكانر، صورة: صفحة واحدة)، من غير فلتر ولا قص تلقائي.
+  /// على الفشل النسخة بتروح «ملفاتي» ومفيش حاجة بتضيع.
+  static Future<List<String>> fileToScanPages(String picked) async {
+    Store.working++;
+    final out = <String>[];
+    try {
+      if (isPdf(picked)) {
+        final pages = await _renderPdf(picked);
+        for (final pg in pages) {
+          final saved = await persistImage(
+              pg, 'scan_${DateTime.now().microsecondsSinceEpoch}.jpg',
+              filter: ScanFilter.original,
+              applyNow: false,
+              keepOriginal: true,
+              profile: ImageQualityProfile.receipts);
+          await Store.setEnhanced(saved, true); // صفحة جاهزة: مفيش فلتر تلقائي عليها
+          out.add(saved);
+          await Store.del(pg);
+        }
+        await Store.del(picked); // نسخة مؤقتة، الأصل بره البرنامج متلمسش
+      } else {
+        final saved = await persistImage(
+            picked, 'scan_${DateTime.now().microsecondsSinceEpoch}.jpg',
+            filter: ScanFilter.original,
+            applyNow: false,
+            keepOriginal: true,
+            profile: ImageQualityProfile.receipts);
+        await Store.setEnhanced(saved, true);
+        out.add(saved);
+        await Store.del(picked);
+      }
+      return out;
+    } catch (e, st) {
+      AppLog.e('opened.fileToScanPages', e, st);
+      await archiveCopy(picked);
+      for (final x in out) {
+        await Store.archivePath(x);
+      }
+      rethrow;
+    } finally {
+      Store.working--;
+    }
+  }
+
   /// صورة (أو أكتر) من بره → صور باتش محفوظة بنفس طريقة صورة الباتش من المعرض.
   static Future<List<String>> imagesToBatchImages(List<String> paths) async {
     Store.working++;
@@ -8855,6 +8956,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       final t = await receiptTag(1000, widget.session, batch: true);
       final (comp, _) =
           await buildBatchComposite(imgs, tagRatio: t.w <= 0 ? 0.3 : t.h / t.w);
+      // الصور جاية من ملف زي ما هي: المجمّعة كمان من غير ورقة جديدة لحد ما يضيفها بنفسه
+      var allAsIs = true;
+      for (final x in imgs) {
+        if (!await Store.asIs(x)) allAsIs = false;
+      }
+      if (allAsIs) await Store.setAsIs(comp, true);
       await Store.setBatchParts(imgs);
       await Store.setBatchComposite(comp);
       final pr = await SharedPreferences.getInstance();
@@ -8974,9 +9081,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         subtitle: Text(_savedDate(path)),
         onTap: () => pdfFile
             ? OpenFilex.open(path)
-            : Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => ZoomPage(child: Image.file(File(path))))),
+            : Navigator.push(context, MaterialPageRoute(builder: (_) {
+                final pics = [
+                  for (final x in saved)
+                    if (!x.toLowerCase().endsWith('.pdf')) x
+                ];
+                return ZoomPage(
+                    initialIndex: pics.indexOf(path),
+                    pages: [for (final x in pics) Image.file(File(x))],
+                    child: Image.file(File(path)));
+              })),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           _editMark(busy ? null : () => _editSavedFile(path)),
           IconButton(
@@ -10377,7 +10491,11 @@ class _BatchScreenState extends State<BatchScreen> {
           await sp.remove('batchWholeEdit');
           if (mounted) snack(context, 'الصورة اتعملت من جديد بالباتشات — ظبط «اظبط الصورة» اتشال، اعمله تاني لو محتاج');
         }
-        if (noTag) await Store.setNoTag(comp, true);
+        if (img != null && await Store.asIs(img!)) {
+          await Store.setAsIs(comp, true); // تعديل/ترتيب ميضيفش الورقة لوحده
+        } else if (noTag) {
+          await Store.setNoTag(comp, true);
+        }
         await Store.setBatchParts(list, manualOrder: manualOrder);
         await Store.setBatchComposite(comp);
         parts = List.of(list);
@@ -10424,6 +10542,9 @@ class _BatchScreenState extends State<BatchScreen> {
       if (!isNew) return null;
       await _ensureBatchFiltered(path);
       return path;
+    }
+    if (out != path && await Store.asIs(path)) {
+      await Store.setAsIs(out, true); // تعديل صورة ملف ميضيفش الورقة لوحده
     }
     if (out != path && isNew) await Store.del(path); // نسخة مؤقتة لسه محدش شافها
     return out;
@@ -10811,7 +10932,11 @@ class _BatchScreenState extends State<BatchScreen> {
     if (out == null || !mounted) return false;
     setState(() => busy = true);
     try {
-      if (noTag) await Store.setNoTag(out, true); // الاختيار يفضل بعد التعديل
+      if (await Store.asIs(cur)) {
+        await Store.setAsIs(out, true); // صورة ملف: التعديل ميضيفش الورقة لوحده
+      } else if (noTag) {
+        await Store.setNoTag(out, true); // الاختيار يفضل بعد التعديل
+      }
       if (keepPos != null && await Store.pos(out) == null) await Store.setPosFor(out, keepPos); // الورقة تفضل مكانها
       await Store.setBatchImg(out); // بتمسح القديمة
       await _show(out);
@@ -14785,6 +14910,11 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
               context,
               MaterialPageRoute(
                   builder: (_) => ZoomPage(
+                      initialIndex: i,
+                      pages: [
+                        for (final p in widget.imgs)
+                          ReceiptPreview(path: p, tag: tag!, showTag: !noTags.contains(p))
+                      ],
                       child: ReceiptPreview(path: path, tag: tag!, showTag: show)))),
           child: Container(
             decoration: BoxDecoration(
@@ -16677,6 +16807,31 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   bool _ocrRunning = false;
   String? _selected; // الصورة المحددة: الإيصال الجديد بيتحط جواها (خانة فاضية ٣×٥)
 
+  /// حالة الورقة/المحفوظ/التحديد بتتنقل للمسار الجديد بعد أي تعديل،
+  /// فالورقة عمرها ما تظهر لوحدها على صفحة ملف اتعدّلت (تنضاف بس لما يضيفها بنفسه).
+  void _carryPageState(String old, String neu) {
+    if (noTags.remove(old)) noTags.add(neu);
+    if (kept.remove(old)) kept.add(neu);
+    if (_selected == old) _selected = neu;
+  }
+
+  /// «إضافة ورقة البيانات» على الصفحة دي بإيد الموظف بس.
+  Future<void> _addTag(String path) async {
+    if (!noTags.contains(path)) {
+      snack(context, 'ورقة البيانات موجودة على الصفحة دي');
+      return;
+    }
+    await Store.setAsIs(path, false);
+    await Store.setNoTag(path, false);
+    if (built != null) await Store.clearPdf();
+    if (!mounted) return;
+    setState(() {
+      noTags.remove(path);
+      built = null;
+    });
+    snack(context, 'اتضافت ورقة البيانات على الصفحة');
+  }
+
   Future<void> _toggleTag(String path) async {
     if (await Store.asIs(path)) {
       // صفحة ملف مفتوح زي ما هي: الدوسة دي معناها «أظهر الورقة عليها»
@@ -17008,6 +17163,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       if (mounted && idx < imgs.length && imgs[idx] == savedPath) {
         setState(() {
           imgs[idx] = next;
+          _carryPageState(savedPath, next);
           built = null;
         });
       }
@@ -17285,6 +17441,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       setState(() {
         final i = imgs.indexOf(target);
         if (i >= 0) imgs[i] = neu;
+        _carryPageState(target, neu); // الورقة متتنضافش لوحدها بعد الإضافة جوه الصورة
         _selected = neu; // التحديد يفضل على نفس الصورة لو هيضيف تاني
         built = null;
       });
@@ -17297,40 +17454,6 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       AppLog.e('receipts.addInto', e, st);
       await Store.archivePath(receipt);
       if (mounted) snack(context, 'تعذر إضافة الإيصال جوه الصورة: ${errText(e)}');
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  /// مسح إيصال واحد من جوه صورة شيت: بيختار الخانة من شبكة ٣×٥ وبيبيّضها،
-  /// والنسخة اللي قبل المسح بتفضل في «ملفاتي».
-  Future<void> _deleteReceiptFromImage(int i) async {
-    if (i < 0 || i >= imgs.length) return;
-    final target = imgs[i];
-    final cell = await Navigator.push<({int col, int row})>(
-      context,
-      MaterialPageRoute(builder: (_) => SheetCellPickerPage(path: target)),
-    );
-    if (cell == null || !mounted || !imgs.contains(target)) return;
-    final go = await askYesNo(context, 'مسح إيصال من الصورة؟',
-        'الإيصال اللي في الخانة دي هيتمسح من الصورة. النسخة اللي قبل المسح هتفضل في «ملفاتي».',
-        yes: 'امسح', no: 'إلغاء');
-    if (!go || !mounted) return;
-    setState(() => busy = true);
-    try {
-      final neu = await clearSheetCell(target, cell.col, cell.row);
-      await Store.replaceInDraftArchiving(target, neu);
-      if (!mounted) return;
-      setState(() {
-        final j = imgs.indexOf(target);
-        if (j >= 0) imgs[j] = neu;
-        if (_selected == target) _selected = neu;
-        built = null;
-      });
-      snack(context, 'الإيصال اتمسح من الصورة، والنسخة اللي قبلها في «ملفاتي»');
-    } catch (e, st) {
-      AppLog.e('receipts.deleteCell', e, st);
-      if (mounted) snack(context, 'تعذر مسح الإيصال: ${errText(e)}');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -17357,6 +17480,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       if (!mounted) return;
       setState(() {
         imgs.addAll(pages);
+        noTags.addAll(pages); // صفحات الملف زي ما هي: من غير ورقة لحد ما يضيفها بنفسه
         built = null;
       });
       snack(context, 'اتضافت ${pages.length} صفحة من ملف PDF على الملف ده');
@@ -17411,6 +17535,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     }
     setState(() {
       imgs.remove(path);
+      noTags.remove(path);
+      kept.remove(path);
       if (_selected == path) _selected = null;
       built = null;
     });
@@ -17523,6 +17649,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           if (mounted) {
             setState(() {
               imgs[i] = np;
+              _carryPageState(p, np); // تطبيق فلتر على الكل ميضيفش الورقة لوحده
               built = null;
             });
           }
@@ -17604,7 +17731,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           if (!mounted) return false;
           setState(() {
             imgs[idx] = path;
-            if (_selected == old) _selected = path;
+            _carryPageState(old, path); // تعديل الصورة ميضيفش الورقة لوحده
             built = null;
           });
         } catch (e) {
@@ -17652,6 +17779,11 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             context,
             MaterialPageRoute(
                 builder: (_) => ZoomPage(
+                    initialIndex: i,
+                    pages: [
+                      for (final p in imgs)
+                        ReceiptPreview(path: p, tag: tag!, showTag: !noTags.contains(p))
+                    ],
                     child: ReceiptPreview(
                         path: path, tag: tag!, showTag: !noTags.contains(path))))),
         child: Padding(
@@ -17711,9 +17843,12 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                   color: selected ? cs.primary : null,
                   onPressed: busy ? null : () => _toggleSelect(path)),
               IconButton(
-                  tooltip: 'مسح إيصال من الصورة',
-                  icon: const Icon(Icons.grid_off_rounded),
-                  onPressed: busy ? null : () => _deleteReceiptFromImage(i)),
+                  tooltip: 'إضافة ورقة البيانات',
+                  icon: Icon(Icons.label_rounded,
+                      color: noTags.contains(path)
+                          ? cs.primary
+                          : cs.onSurfaceVariant.withAlpha(110)),
+                  onPressed: busy ? null : () => _addTag(path)),
               IconButton(
                   tooltip: 'استخراج النص',
                   icon: const Icon(Icons.text_snippet_outlined),
@@ -18022,10 +18157,16 @@ class _ArchiveScreenState extends State<ArchiveScreen> {
                         subtitle: const Text('اضغط للمعاينة'),
                         onTap: () => path.toLowerCase().endsWith('.pdf')
                             ? OpenFilex.open(path)
-                            : Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                    builder: (_) => ZoomPage(child: Image.file(File(path))))),
+                            : Navigator.push(context, MaterialPageRoute(builder: (_) {
+                                final pics = [
+                                  for (final x in imgs)
+                                    if (!x.toLowerCase().endsWith('.pdf')) x
+                                ];
+                                return ZoomPage(
+                                    initialIndex: pics.indexOf(path),
+                                    pages: [for (final x in pics) Image.file(File(x))],
+                                    child: Image.file(File(path)));
+                              })),
                         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                           if (!path.toLowerCase().endsWith('.pdf'))
                             IconButton(
@@ -18620,6 +18761,61 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
 
   Future<void> _open(ScanDoc d) => _go(ScanDocScreen(docId: d.id, session: widget.session));
 
+  /// «افتح ملف أو صورة» زي فولدر «ملفاتي»: مختار النظام بيظهر كل تطبيقات
+  /// الجهاز (متصفحات وصور وملفات)، والملف بيفتح مستند سكانر زي ما هو
+  /// (PDF بصفحاته، وصورة صفحة واحدة) ويتعدّل من جوه السكانر.
+  Future<void> _openFile() async {
+    if (busy) return;
+    String? picked;
+    try {
+      picked = await OpenedFiles.pickFile();
+    } catch (e, st) {
+      AppLog.e('scanHome.pickFile', e, st);
+      if (mounted) snack(context, 'تعذر فتح اختيار الملف');
+      return;
+    }
+    if (picked == null || !mounted) return;
+    final base = picked.split('/').last.replaceAll(RegExp(r'\.[^.]+$'), '');
+    setState(() {
+      busy = true;
+      progress = 'بنفتح الملف في السكانر…';
+    });
+    try {
+      var pages = await OpenedFiles.fileToScanPages(picked);
+      if (!mounted) return;
+      var extra = 0;
+      if (pages.length > kScanMaxPages) {
+        extra = pages.length - kScanMaxPages;
+        for (final x in pages.sublist(kScanMaxPages)) {
+          await Store.archivePath(x); // الزيادة في «ملفاتي» مش بتتمسح
+        }
+        pages = pages.sublist(0, kScanMaxPages);
+      }
+      final d = ScanDoc.fresh();
+      if (base.trim().isNotEmpty) d.name = base.trim();
+      d.pages.addAll([for (final x in pages) ScanPage(x)]);
+      await ScanDocs.put(d);
+      if (!mounted) return;
+      setState(() {
+        busy = false;
+        progress = null;
+      });
+      if (extra > 0) {
+        snack(context, 'الملف اتفتح بأول $kScanMaxPages صفحة، والباقي ($extra) في «ملفاتي»');
+      }
+      await _open(d);
+    } catch (e) {
+      if (mounted) snack(context, 'تعذر فتح الملف في السكانر: ${errText(e)} (الملف في «ملفاتي»)');
+    } finally {
+      if (mounted && busy) {
+        setState(() {
+          busy = false;
+          progress = null;
+        });
+      }
+    }
+  }
+
   Future<void> _all() => _go(ScanHomeScreen(session: widget.session, showAll: true));
 
   /// «أدوات PDF»: تختار مستند وتفتح شاشة التصدير بتاعته (PDF أو صور، متوازن/الأصل، الاسم).
@@ -18788,6 +18984,7 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
       _tile(Icons.picture_as_pdf_rounded, 'أدوات PDF', _pdfTools),
       _tile(Icons.badge_rounded, 'بطاقة ID', () => _new(card: true)),
       _tile(Icons.text_snippet_rounded, 'استخراج النص', () => _new(ocr: true)),
+      _tile(Icons.folder_open_rounded, 'افتح ملف أو صورة', _openFile),
       _tile(Icons.grid_view_rounded, 'الكل', _all),
     ];
     return Padding(
@@ -18909,7 +19106,13 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
                       onPressed: busy ? null : _deleteSel),
                 ],
               )
-            : AppBar(title: Text(widget.showAll ? 'كل المستندات' : 'سكانر')),
+            : AppBar(title: Text(widget.showAll ? 'كل المستندات' : 'سكانر'), actions: [
+                IconButton(
+                  tooltip: 'افتح ملف أو صورة',
+                  icon: const Icon(Icons.folder_open_rounded),
+                  onPressed: busy ? null : _openFile,
+                ),
+              ]),
         floatingActionButton: selecting
             ? null
             : FloatingActionButton.large(
@@ -19314,6 +19517,54 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
   // ---------- التصوير ----------
 
   int get _room => kScanMaxPages - pages.length;
+
+  /// «افتح ملف أو صورة» زي فولدر «ملفاتي»: مختار النظام بكل تطبيقات الجهاز،
+  /// والصفحات بتتزود على المستند ده زي ما هي (PDF بصفحاته، صورة صفحة واحدة).
+  Future<void> _openFileIntoDoc() async {
+    if (busy || doc == null) return;
+    if (_room <= 0) {
+      snack(context, 'وصلت للحد: $kScanMaxPages صفحة في المستند');
+      return;
+    }
+    String? picked;
+    try {
+      picked = await OpenedFiles.pickFile();
+    } catch (e, st) {
+      AppLog.e('scanner.pickFile', e, st);
+      if (mounted) snack(context, 'تعذر فتح اختيار الملف');
+      return;
+    }
+    if (picked == null || !mounted) return;
+    _setBusy(true, 'بنفتح الملف…');
+    try {
+      var got = await OpenedFiles.fileToScanPages(picked);
+      if (!mounted) return;
+      var extra = 0;
+      if (got.length > _room) {
+        extra = got.length - _room;
+        for (final x in got.sublist(_room)) {
+          await Store.archivePath(x); // الزيادة في «ملفاتي» مش بتتمسح
+        }
+        got = got.sublist(0, _room);
+      }
+      final start = pages.length;
+      for (final x in got) {
+        doc!.pages.add(ScanPage(x));
+      }
+      await _persist();
+      if (!mounted) return;
+      setState(() {});
+      _goto(start);
+      snack(context,
+          extra > 0
+              ? 'اتضافت ${got.length} صفحة، والباقي ($extra) في «ملفاتي» (الحد $kScanMaxPages)'
+              : 'اتضافت ${got.length} صفحة من الملف');
+    } catch (e) {
+      if (mounted) snack(context, 'تعذر فتح الملف: ${errText(e)} (الملف في «ملفاتي»)');
+    } finally {
+      _setBusy(false);
+    }
+  }
 
   Future<void> _pickSource() async {
     final v = await showModalBottomSheet<int>(
@@ -20298,6 +20549,11 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
         ),
         actions: [
           IconButton(
+            tooltip: 'افتح ملف أو صورة',
+            icon: const Icon(Icons.folder_open_rounded),
+            onPressed: busy ? null : _openFileIntoDoc,
+          ),
+          IconButton(
             tooltip: 'مستنداتي',
             icon: const Icon(Icons.folder_copy_rounded),
             onPressed: busy
@@ -20465,6 +20721,14 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                     onPressed: busy ? null : _captureCard,
                     icon: const Icon(Icons.badge_rounded),
                     label: const Text('بطاقة (وش وضهر)')),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: 240,
+                child: OutlinedButton.icon(
+                    onPressed: busy ? null : _openFileIntoDoc,
+                    icon: const Icon(Icons.folder_open_rounded),
+                    label: const Text('افتح ملف أو صورة')),
               ),
             ],
           ]),
