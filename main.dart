@@ -8122,6 +8122,7 @@ class AppUpdate {
   static bool _checking = false;
   static bool _dialogOpen = false;
   static bool _downloading = false;
+  static String? _dialogShownTag; // نافذة التحديث ظهرت للنسخة دي في الفتحة دي
 
   static HttpClient _client() => HttpClient()
     ..connectionTimeout = const Duration(seconds: 20)
@@ -8318,13 +8319,91 @@ class AppUpdate {
     }
   }
 
-  /// الشريط ثابت في عمود الشاشة الرئيسية ومبيقاطعش الشغل (زي Contacts):
-  /// هنا بس بنحدّث حالته من اللي نازل على الموبايل.
+  /// الشريط ثابت في عمود الشاشة الرئيسية بكل خياراته زي ما هو، وفوقه
+  /// نافذة تحديث واضحة في النص (زي CAM/زي الأول) مرة واحدة للنسخة في
+  /// الفتحة دي، عشان محدش يفوّت إن في تحديث في الجزء اللي فوق.
   static Future<void> maybeOffer(BuildContext context,
       {bool busy = false}) async {
     final r = _pending;
     if (r == null || _downloading) return;
     await _refreshBanner(r);
+    if (busy || !context.mounted) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return; // وسط شغل: الشريط بس
+    await _showUpdateDialog(context);
+  }
+
+  /// نافذة التحديث الواضحة: نفس خيارات الشريط (تحديث/استكمال/تثبيت +
+  /// فتح في المتصفح لو الشريط بيعرّضه) و«بعدين» بيقفل النافذة بس
+  /// والشريط يفضل ظاهر بخياراته. مرة واحدة للنسخة في الفتحة دي
+  /// (إلا الفحص اليدوي force)، و✕ الشريط بيمنعها للفتحة دي.
+  static Future<void> _showUpdateDialog(BuildContext context,
+      {bool force = false}) async {
+    final s = updBanner.value;
+    if (s == null || s.downloading || _downloading || _dialogOpen) return;
+    if (!force && (s.r.tag == _dialogShownTag || s.r.tag == _skippedTag)) {
+      return;
+    }
+    _dialogShownTag = s.r.tag;
+    final String goLabel;
+    final String body;
+    if (s.ready) {
+      goLabel = 'تثبيت';
+      body = 'التحديث ${s.r.tag} اتنزل وموجود على الموبايل. دوس «تثبيت» وهيتثبت فوق النسخة اللي عندك v$kVersion، وشغلك وملفاتك بيفضلوا زي ما هما.';
+    } else if (s.partial) {
+      final pct =
+          s.total > 0 ? ((s.received * 100) ~/ s.total).clamp(0, 100) : 0;
+      goLabel = s.total > 0 ? 'استكمال التحميل $pct%' : 'استكمال التحميل';
+      body = 'في تحديث جديد ${s.r.tag} (اللي عندك v$kVersion)، ونزل منه $pct% قبل كده. هنكمّل التحميل من مكان ما وقف، مش من الأول.';
+    } else {
+      goLabel = s.error == null ? 'تحديث' : 'حاول تاني';
+      body = 'في تحديث جديد ${s.r.tag} (اللي عندك v$kVersion). دوس «$goLabel» وهيتنزّل قدامك بالنسبة، وبعدين يتثبت فوق النسخة اللي عندك وشغلك وملفاتك بيفضلوا زي ما هما.';
+    }
+    _dialogOpen = true;
+    String? choice;
+    try {
+      choice = await showDialog<String>(
+        context: context,
+        builder: (c) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            icon: Icon(
+                s.ready
+                    ? Icons.check_circle_outline
+                    : Icons.system_update_rounded,
+                size: 40),
+            title: Text(s.ready
+                ? 'التحديث ${s.r.tag} اتنزل'
+                : 'في تحديث جديد ${s.r.tag}',
+                textAlign: TextAlign.center),
+            content: Text(
+                s.error == null ? body : '$body\n${s.error}',
+                textAlign: TextAlign.center),
+            actionsAlignment: MainAxisAlignment.center,
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(c, 'later'),
+                  child: const Text('بعدين')),
+              if (s.ready && s.error != null || s.partial)
+                TextButton(
+                    onPressed: () => Navigator.pop(c, 'browser'),
+                    child: const Text('فتح في المتصفح')),
+              FilledButton(
+                  onPressed: () => Navigator.pop(c, 'go'),
+                  child: Text(goLabel)),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      _dialogOpen = false;
+    }
+    if (!context.mounted) return;
+    if (choice == 'go') {
+      await bannerGo(context);
+    } else if (choice == 'browser') {
+      await bannerBrowser(context);
+    }
+    // «بعدين»/قفل النافذة: الشريط يفضل ظاهر فوق بكل خياراته زي ما هو
   }
 
   /// زرار «دوّر على تحديث» في الإعدادات.
@@ -8370,10 +8449,7 @@ class AppUpdate {
         _pending = rel;
         _skippedTag = null; // فحص يدوي = الشريط يرجع يظهر حتى لو اتقفل بـ ✕
         await _refreshBanner(rel, force: true);
-        if (context.mounted) {
-          snack(context,
-              'في تحديث جديد ${rel.tag} — هتلاقي شريط التحديث في الشاشة الرئيسية');
-        }
+        if (context.mounted) await _showUpdateDialog(context, force: true);
         return;
       }
       snack(context, 'مقدرناش نوصل لـ GitHub دلوقتي. اتأكد من النت وجرّب تاني');
@@ -8393,10 +8469,7 @@ class AppUpdate {
     _pending = r;
     _skippedTag = null; // فحص يدوي = الشريط يرجع يظهر حتى لو اتقفل بـ ✕
     await _refreshBanner(r, force: true);
-    if (context.mounted) {
-      snack(context,
-          'في تحديث جديد ${r.tag} — هتلاقي شريط التحديث في الشاشة الرئيسية');
-    }
+    if (context.mounted) await _showUpdateDialog(context, force: true);
   }
 
   /// أحدث نسخة شير تجريبية (pre-release) فيها A2R-Shared.apk وأحدث من المتثبتة، من رد الـ API بتاع قايمة النسخ.
@@ -8535,7 +8608,9 @@ class AppUpdate {
         showDl(progress.value);
         progress.addListener(() => showDl(progress.value));
       }
-      if (!fromBanner) {
+      // نافذة تحميل واضحة في النص زي CAM/زي الأول، والشريط بيحدّث حالته
+      // تحتها بكل خياراته زي ما هو.
+      {
         unawaited(showDialog<void>(
         context: context,
         useRootNavigator: true,
@@ -8551,7 +8626,13 @@ class AppUpdate {
                 builder: (context, v, child) => Column(mainAxisSize: MainAxisSize.min, children: [
                   LinearProgressIndicator(value: v),
                   const SizedBox(height: 10),
-                  Text(v == null ? 'استنى شوية...' : '${(v * 100).round()}%'),
+                  Text(v == null ? 'استنى شوية...' : '${(v * 100).round()}%',
+                      style: const TextStyle(
+                          fontSize: 20, fontWeight: FontWeight.bold)),
+                  if (total > 0 && v != null) ...[
+                    const SizedBox(height: 4),
+                    Text('${_updMb((v * total).round())} من ${_updMb(total)}'),
+                  ],
                 ]),
               ),
               actions: [
@@ -8587,7 +8668,7 @@ class AppUpdate {
         total = st3.total;
         apk = st3.done && st3.path != null ? File(st3.path!) : null;
       } finally {
-        if (!fromBanner) nav.pop();
+        nav.pop(); // قفل نافذة التحميل
         progress.dispose();
       }
     }
