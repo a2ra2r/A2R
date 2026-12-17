@@ -2064,13 +2064,14 @@ Future<({Uint8List rgba, int w, int h})> _sheetRgba(String path) async {
   }
 }
 
-Future<String> _writeSheetJpeg(Uint8List rgba, int w, int h, {String? outPath}) async {
+Future<String> _writeSheetJpeg(Uint8List rgba, int w, int h,
+    {String? outPath, String prefix = 'r_'}) async {
   final bmp = await compute(_rgbaToBmp, {'px': rgba, 'w': w, 'h': h});
   final jpg = await FlutterImageCompress.compressWithList(bmp,
       minWidth: w, minHeight: h, quality: 95, format: CompressFormat.jpeg);
   if (!_isJpegHeader(jpg)) throw Exception('تعذر حفظ الصورة بعد التعديل');
   final out = outPath ??
-      '${(await Store.dir()).path}/r_${DateTime.now().microsecondsSinceEpoch}.jpg';
+      '${(await Store.dir()).path}/$prefix${DateTime.now().microsecondsSinceEpoch}.jpg';
   await File(out).writeAsBytes(jpg, flush: true);
   await Store.setQualityProfile(out, ImageQualityProfile.receipts);
   await FileImage(File(out)).evict();
@@ -2093,7 +2094,7 @@ void _sheetFillCell(Uint8List rgba, int w, int h, int col, int row) {
 /// بيحط صورة إيصال في أول خانة فاضية من صورة الشيت ويرجّع مسار الصورة الجديدة.
 /// null = مفيش خانة فاضية (الشيت مليان). الصورة الأصلية مبتتلمسش.
 Future<String?> addReceiptIntoSheetImage(String pagePath, String receiptPath,
-    {String? outPath}) async {
+    {String? outPath, String prefix = 'r_'}) async {
   Store.working++;
   try {
     final page = await _sheetRgba(pagePath);
@@ -2133,7 +2134,7 @@ Future<String?> addReceiptIntoSheetImage(String pagePath, String receiptPath,
     } finally {
       rim.dispose();
     }
-    final out = await _writeSheetJpeg(page.rgba, page.w, page.h, outPath: outPath);
+    final out = await _writeSheetJpeg(page.rgba, page.w, page.h, outPath: outPath, prefix: prefix);
     AppLog.i('sheet add cell ${cell.col},${cell.row} ${page.w}x${page.h}');
     return out;
   } finally {
@@ -2143,12 +2144,13 @@ Future<String?> addReceiptIntoSheetImage(String pagePath, String receiptPath,
 
 /// بيمسح إيصال من خانة في الشيت (بيبيّض الخانة) ويرجّع مسار الصورة الجديدة.
 /// الصورة الأصلية مبتتلمسش.
-Future<String> clearSheetCell(String pagePath, int col, int row, {String? outPath}) async {
+Future<String> clearSheetCell(String pagePath, int col, int row,
+    {String? outPath, String prefix = 'r_'}) async {
   Store.working++;
   try {
     final page = await _sheetRgba(pagePath);
     _sheetFillCell(page.rgba, page.w, page.h, col, row);
-    final out = await _writeSheetJpeg(page.rgba, page.w, page.h, outPath: outPath);
+    final out = await _writeSheetJpeg(page.rgba, page.w, page.h, outPath: outPath, prefix: prefix);
     AppLog.i('sheet clear cell $col,$row ${page.w}x${page.h}');
     return out;
   } finally {
@@ -8932,7 +8934,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     await _importReceiptPdfs([copy]);
   }
 
-  /// «افتح ملف للتعديل» من قايمة ⋮ فوق: مختار النظام بيظهر كل تطبيقات
+  /// «افتح ملف للتعديل» (زرار الفولدر شمال «ملفاتي»): مختار النظام بيظهر كل تطبيقات
   /// الجهاز (متصفحات وصور وملفات)، والتمييز بالمكان: صورة تروح الباتش
   /// وPDF يروح ملف الإيصالات (اللي كان مفتوح يتحفظ في «ملفاتي» الأول).
   Future<void> _pickFileForEdit() async {
@@ -9234,12 +9236,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             tooltip: 'المزيد',
             icon: const Icon(Icons.more_horiz_rounded),
             onSelected: (value) {
-              if (value == 'editfile') _pickFileForEdit();
               if (value == 'history') _open(const SendLogScreen());
               if (value == 'account') Navigator.pop(context);
             },
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'editfile', child: Text('افتح ملف للتعديل')),
               PopupMenuItem(value: 'history', child: Text('سجل الإرسال')),
               PopupMenuItem(value: 'account', child: Text('تغيير الحساب')),
             ],
@@ -9320,10 +9320,18 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         ),
         ];
         final files = <Widget>[
-        if (draft.isNotEmpty || pf != null || bi != null || saved.isNotEmpty || scanCount > 0 || savedB.isNotEmpty || savedR.isNotEmpty || trashN > 0) ...[
-          const SizedBox(height: 24),
+        const SizedBox(height: 24),
+        Row(children: [
           const Text('ملفاتي',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const Spacer(),
+          IconButton(
+            tooltip: 'افتح ملف للتعديل',
+            icon: const Icon(Icons.folder_open_rounded),
+            onPressed: busy ? null : _pickFileForEdit,
+          ),
+        ]),
+        if (draft.isNotEmpty || pf != null || bi != null || saved.isNotEmpty || scanCount > 0 || savedB.isNotEmpty || savedR.isNotEmpty || trashN > 0) ...[
           const SizedBox(height: 8),
           if (bi != null)
             Card(
@@ -9409,6 +9417,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   await _open(ScanDocsScreen(session: widget.session));
                   if (mounted) _reload();
                 },
+                trailing: _editMark(busy
+                    ? null
+                    : () async {
+                        await _open(ScanDocsScreen(session: widget.session));
+                        if (mounted) _reload();
+                      }),
               ),
             ),
           for (final sp in saved) _savedCard(sp),
@@ -18852,6 +18866,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
   bool busy = false;
   String? progress;
   int cur = 0;
+  String? _selectedPath; // الصورة المحددة: الإضافة الجديدة بتتحط جواها (خانة فاضية ٣×٥)
   final pager = PageController();
   final Map<String, double> _aspect = {}; // عرض/طول كل صفحة (للعلامات)
 
@@ -19468,6 +19483,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     final at = pages.indexOf(pg);
     if (at < 0) return;
     pages.removeAt(at);
+    if (_selectedPath == pg.path) _selectedPath = null;
     ScanDocs.hold.add(pg.path);
     cur = cur.clamp(0, math.max(0, pages.length - 1));
     await _persist();
@@ -19512,6 +19528,189 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     cur = b;
     await _persist();
     if (mounted) _goto(b);
+  }
+
+
+  // ---------- تعديل جوه الصورة (زي ملف الإيصالات) ----------
+
+  void _toggleSelectPage(ScanPage pg) {
+    setState(() => _selectedPath = _selectedPath == pg.path ? null : pg.path);
+    if (_selectedPath != null) {
+      snack(context, 'الصورة دي محددة: الإضافة الجديدة هتتحط جواها في خانة فاضية');
+    }
+  }
+
+  /// صورة واحدة جديدة بمصدر التصوير المختار، جاهزة تتحط جوه الصورة المحددة.
+  Future<String?> _captureOneScanImage() async {
+    String? raw;
+    var enhanced = false;
+    if (source == 3) {
+      await markPickTarget('scanner');
+      try {
+        final x = await ImagePicker().pickImage(source: ImageSource.gallery);
+        raw = x?.path;
+      } catch (e, st) {
+        AppLog.e('scanner.oneGallery', e, st);
+        if (mounted) snack(context, 'تعذر فتح المعرض');
+        return null;
+      } finally {
+        await clearPickTarget();
+      }
+      _lastScanManual = true;
+    } else if (source == 0 || await _googleRecentlyFailed()) {
+      if (!mounted || !await ensureCamera(context) || !mounted) return null;
+      String? shot;
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => A2RCameraScreen(
+            title: 'سكانر',
+            receiptQuality: true,
+            single: true,
+            autoOrient: true,
+            onShot: (p) async {
+              shot = p;
+              return const A2RCamState(close: true);
+            },
+          ),
+        ),
+      );
+      raw = shot;
+      _lastScanManual = true;
+    } else {
+      final got = await scanImages(context, 1,
+          mode: source == 2 ? ScannerMode.full : ScannerMode.base,
+          camFallback: true,
+          profile: ImageQualityProfile.receipts,
+          retryFailed: true);
+      if (got.isEmpty) return null;
+      raw = got.first;
+      enhanced = _lastScanEnhanced && !_lastScanManual;
+    }
+    if (raw == null || !mounted) return null;
+    final saved = await _persistShot(raw);
+    if (enhanced) await Store.setEnhanced(saved, true);
+    if (!mounted) {
+      await Store.archivePath(saved);
+      return null;
+    }
+    final out = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => EditorPage(path: saved, prefix: 'scan_', initialTab: 2)),
+    );
+    if (out == kDelete || out == kRetake) {
+      await Store.archivePath(saved);
+      return null;
+    }
+    var path = out ?? saved;
+    if (out == null && !enhanced && sel != ScanFilter.original) {
+      try {
+        path = await renderEditedPage(saved, 'scan_', EditParams(filter: sel));
+      } catch (e, st) {
+        AppLog.e('scanner.oneFilter', e, st);
+        path = saved;
+      }
+    }
+    return path;
+  }
+
+  /// زرار + في السكانر: لو في صورة محددة الإضافة بتتحط جواها،
+  /// ولو مفيش تحديد تبقى صفحة جديدة زي الأول بالظبط.
+  Future<void> _addPageOrIntoSelected() async {
+    final target = _selectedPath;
+    if (target == null || !pages.any((e) => e.path == target)) {
+      if (doc!.isCard) {
+        await _captureCard();
+      } else {
+        await _capture();
+      }
+      return;
+    }
+    final added = await _captureOneScanImage();
+    if (added == null || !mounted) return;
+    _setBusy(true, 'بنضيف جوه الصورة...');
+    try {
+      final neu = await addReceiptIntoSheetImage(target, added, prefix: 'scan_');
+      if (!mounted) return;
+      if (neu == null) {
+        _setBusy(false);
+        final asPage = await askYesNo(context, 'الصورة مليانة',
+            'الصورة دي فيها ١٥ خانة مليانة ومفيهاش خانة فاضية. أضيفها صفحة جديدة؟',
+            yes: 'صفحة جديدة', no: 'إلغاء');
+        if (!mounted) return;
+        if (asPage) {
+          if (_room <= 0) {
+            await Store.archivePath(added);
+            snack(context, 'وصلت للحد: $kScanMaxPages صفحة في المستند');
+            return;
+          }
+          _insert(added);
+          _selectedPath = null;
+          await _persist();
+          if (mounted) {
+            setState(() {});
+            _goto(pages.length - 1);
+          }
+          snack(context, 'اتضافت صفحة جديدة');
+        } else {
+          await Store.archivePath(added);
+          snack(context, 'الصورة اتحفظت في «ملفاتي»');
+        }
+        return;
+      }
+      final pg = pages.firstWhere((e) => e.path == target);
+      pg.path = neu;
+      _selectedPath = neu;
+      await _persist();
+      await Store.archivePath(target); // النسخة اللي قبل الإضافة في «ملفاتي»
+      await Store.archivePath(added);
+      if (mounted) {
+        setState(() {});
+        _goto(pages.indexOf(pg));
+        snack(context, 'اتضافت جوه الصورة، والنسخة اللي قبلها في «ملفاتي»');
+      }
+    } catch (e, st) {
+      AppLog.e('scanner.addInto', e, st);
+      await Store.archivePath(added);
+      if (mounted) snack(context, 'تعذر الإضافة جوه الصورة: ${errText(e)}');
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  /// مسح جزء من صورة في السكانر: اختيار خانة من شبكة ٣×٥ وتبييضها،
+  /// والنسخة اللي قبل المسح بتفضل في «ملفاتي».
+  Future<void> _deleteFromScanImage() async {
+    if (pages.isEmpty || busy) return;
+    final pg = pages[cur.clamp(0, pages.length - 1)];
+    final target = pg.path;
+    final cell = await Navigator.push<({int col, int row})>(
+      context,
+      MaterialPageRoute(builder: (_) => SheetCellPickerPage(path: target)),
+    );
+    if (cell == null || !mounted || !pages.contains(pg)) return;
+    final go = await askYesNo(context, 'مسح من الصورة؟',
+        'اللي في الخانة دي هيتمسح من الصورة. النسخة اللي قبل المسح هتفضل في «ملفاتي».',
+        yes: 'امسح', no: 'إلغاء');
+    if (!go || !mounted) return;
+    _setBusy(true, 'بنمسح من الصورة...');
+    try {
+      final neu = await clearSheetCell(target, cell.col, cell.row, prefix: 'scan_');
+      pg.path = neu;
+      if (_selectedPath == target) _selectedPath = neu;
+      await _persist();
+      await Store.archivePath(target);
+      if (mounted) {
+        setState(() {});
+        snack(context, 'اتمسح من الصورة، والنسخة اللي قبلها في «ملفاتي»');
+      }
+    } catch (e, st) {
+      AppLog.e('scanner.deleteCell', e, st);
+      if (mounted) snack(context, 'تعذر المسح من الصورة: ${errText(e)}');
+    } finally {
+      _setBusy(false);
+    }
   }
 
   // ---------- الفلتر ----------
@@ -19815,6 +20014,23 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                       const LinearProgressIndicator(),
                     ]),
                   ),
+                if (_selectedPath != null && pages.any((e) => e.path == _selectedPath))
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                    child: Card(
+                      color: cs.primaryContainer,
+                      child: ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.check_circle_rounded),
+                        title: Text(
+                            'محدد صورة ${pages.indexWhere((e) => e.path == _selectedPath) + 1}: زرار + هيضيف جواها في خانة فاضية ٣×٥'),
+                        trailing: TextButton(
+                          onPressed: () => setState(() => _selectedPath = null),
+                          child: const Text('إلغاء التحديد'),
+                        ),
+                      ),
+                    ),
+                  ),
                 if (pages.isNotEmpty) _strip(cs, d),
                 if (pages.isNotEmpty)
                   Padding(
@@ -19838,6 +20054,13 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                       }),
                       _tool(Icons.text_snippet_rounded, 'النص', _ocr),
                       _tool(Icons.draw_rounded, 'توقيع', _sign),
+                      _tool(
+                          _selectedPath == pages[cur].path
+                              ? Icons.check_circle_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          'تحديد',
+                          () => _toggleSelectPage(pages[cur])),
+                      _tool(Icons.grid_off_rounded, 'مسح من الصورة', _deleteFromScanImage),
                       _tool(Icons.delete_outline_rounded, 'حذف', () => _removePage(pages[cur]), color: cs.error),
                     ]),
                   ),
@@ -19914,6 +20137,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                 index: i,
                 child: GestureDetector(
                   onTap: () => _goto(i),
+                  onLongPress: busy ? null : () => _toggleSelectPage(pages[i]),
                   child: Container(
                     width: 56,
                     margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 6),
@@ -19934,6 +20158,12 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                             child: Text('${i + 1}', style: const TextStyle(color: Colors.white, fontSize: 11)),
                           ),
                         ),
+                        if (_selectedPath == pages[i].path)
+                          const PositionedDirectional(
+                            top: 0,
+                            start: 0,
+                            child: Icon(Icons.check_circle_rounded, color: Colors.green, size: 20),
+                          ),
                       ]),
                     ),
                   ),
@@ -19945,7 +20175,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 8),
               child: InkWell(
-                onTap: busy ? null : (d.isCard ? _captureCard : () => _capture()),
+                onTap: busy ? null : _addPageOrIntoSelected,
                 borderRadius: BorderRadius.circular(8),
                 child: Container(
                   width: 56,
