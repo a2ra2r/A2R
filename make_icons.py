@@ -159,7 +159,10 @@ import java.io.FileOutputStream'''
                     pendingOpened.clear()
                     result.success(out)
                 }
-                "pickPdf" -> pickPdf(result)
+                "pickFile" -> pickFile(
+                    result,
+                    (call.arguments as? Map<*, *>)?.get("pdfOnly") as? Boolean ?: false
+                )
                 "renderPdf" -> {
                     val args = call.arguments as? Map<*, *>
                     renderPdf(
@@ -224,6 +227,10 @@ import java.io.FileOutputStream'''
                 type == "image/webp" -> "webp"
                 type.startsWith("image/") -> "jpg"
                 uri.toString().lowercase().endsWith(".pdf") -> "pdf"
+                uri.toString().lowercase().endsWith(".png") -> "png"
+                uri.toString().lowercase().endsWith(".webp") -> "webp"
+                uri.toString().lowercase().endsWith(".jpg") ||
+                    uri.toString().lowercase().endsWith(".jpeg") -> "jpg"
                 else -> return null
             }
             val dir = File(filesDir, "opened_in").apply { mkdirs() }
@@ -247,18 +254,28 @@ import java.io.FileOutputStream'''
         }
     }
 
-    private fun pickPdf(result: MethodChannel.Result) {
+    private fun pickFile(result: MethodChannel.Result, pdfOnly: Boolean) {
         if (pickPdfResult != null) {
             result.error("busy", "اختيار ملف شغال دلوقتي", null)
             return
         }
         pickPdfResult = result
         try {
-            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            // مختار النظام: بيظهر كل تطبيقات الجهاز (متصفحات وصور وملفات)
+            // والموظف يختار منها، مش قايمة أسماء ملفات.
+            val i = Intent(Intent.ACTION_GET_CONTENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = "application/pdf"
+                type = "*/*"
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    if (pdfOnly) {
+                        arrayOf("application/pdf")
+                    } else {
+                        arrayOf("application/pdf", "image/*")
+                    }
+                )
             }
-            startActivityForResult(i, 7711)
+            startActivityForResult(Intent.createChooser(i, "افتح ملف للتعديل"), 7711)
         } catch (e: Exception) {
             pickPdfResult = null
             result.error("pick", e.message ?: "تعذر فتح اختيار الملف", null)
@@ -276,7 +293,7 @@ import java.io.FileOutputStream'''
             return
         }
         Thread {
-            val copied = copyOpened(uri, "application/pdf")
+            val copied = copyOpened(uri, null)
             runOnUiThread {
                 if (copied == null) {
                     result.error("copy", "تعذر قراءة ملف PDF", null)

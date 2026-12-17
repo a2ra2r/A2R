@@ -8448,10 +8448,12 @@ class OpenedFiles {
     }
   }
 
-  /// اختيار ملف PDF من جوه البرنامج (لإضافته على ملف الإيصالات الموجود).
-  /// بيرجّع مسار نسخة جوه البرنامج، أو null لو الموظف لغى.
-  static Future<String?> pickPdf() async {
-    final r = await _ch.invokeMethod<String>('pickPdf');
+  /// اختيار ملف من جوه البرنامج بمختار النظام: بيظهر كل التطبيقات اللي على
+  /// الجهاز (متصفحات، صور، ملفات) والموظف يختار منها، مش قايمة أسماء ملفات.
+  /// [pdfOnly] لملف الإيصالات (PDF بس)، وغير كده PDF وصور والتمييز بالمكان:
+  /// صورة للباتش وPDF للإيصالات. بيرجّع مسار نسخة جوه البرنامج أو null لو لغى.
+  static Future<String?> pickFile({bool pdfOnly = false}) async {
+    final r = await _ch.invokeMethod<String>('pickFile', {'pdfOnly': pdfOnly});
     return (r == null || r.isEmpty) ? null : r;
   }
 
@@ -8930,20 +8932,25 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     await _importReceiptPdfs([copy]);
   }
 
-  /// «افتح ملف للتعديل» من قايمة ⋮ فوق: اختيار PDF من التليفون وفتحه
-  /// ملف إيصالات للتعديل (اللي كان مفتوح يتحفظ في «ملفاتي» الأول).
-  Future<void> _pickPdfForEdit() async {
+  /// «افتح ملف للتعديل» من قايمة ⋮ فوق: مختار النظام بيظهر كل تطبيقات
+  /// الجهاز (متصفحات وصور وملفات)، والتمييز بالمكان: صورة تروح الباتش
+  /// وPDF يروح ملف الإيصالات (اللي كان مفتوح يتحفظ في «ملفاتي» الأول).
+  Future<void> _pickFileForEdit() async {
     if (busy || _openingFiles) return;
     String? picked;
     try {
-      picked = await OpenedFiles.pickPdf();
+      picked = await OpenedFiles.pickFile();
     } catch (e, st) {
-      AppLog.e('main.pickPdfForEdit', e, st);
-      if (mounted) snack(context, 'تعذر فتح اختيار ملف PDF');
+      AppLog.e('main.pickFileForEdit', e, st);
+      if (mounted) snack(context, 'تعذر فتح اختيار الملف');
       return;
     }
     if (picked == null || !mounted) return;
-    await _importReceiptPdfs([picked]);
+    if (OpenedFiles.isPdf(picked)) {
+      await _importReceiptPdfs([picked]);
+    } else {
+      await _importBatchImages([picked]);
+    }
   }
 
   /// فتح باتش/إيصالات قديمة من "ملفاتي" للتعديل أو إعادة الإرسال.
@@ -9227,7 +9234,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             tooltip: 'المزيد',
             icon: const Icon(Icons.more_horiz_rounded),
             onSelected: (value) {
-              if (value == 'editfile') _pickPdfForEdit();
+              if (value == 'editfile') _pickFileForEdit();
               if (value == 'history') _open(const SendLogScreen());
               if (value == 'account') Navigator.pop(context);
             },
@@ -16966,7 +16973,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   Future<void> _openPdfIntoFile() async {
     String? pdf;
     try {
-      pdf = await OpenedFiles.pickPdf();
+      pdf = await OpenedFiles.pickFile(pdfOnly: true);
     } catch (e, st) {
       AppLog.e('receipts.pickPdf', e, st);
       if (mounted) snack(context, 'تعذر فتح اختيار ملف PDF');
