@@ -6473,7 +6473,22 @@ class ZoomPage extends StatefulWidget {
   final Widget child;
   final List<Widget>? pages; // كل صور الملف بالترتيب (اختياري)
   final int initialIndex;
-  const ZoomPage({super.key, required this.child, this.pages, this.initialIndex = 0});
+  /// معاينة حية (صفحات الإيصالات): الصفحة بتتبني من الحالة الحالية كل مرة،
+  /// فأي تغيير من أدوات الصفحة (ورقة/تعديل/مسح) يبان فيها على طول.
+  final Widget Function(int index)? pageBuilder;
+  final int Function()? livePageCount;
+  /// أدوات الصفحة تحت الصفحة المفتوحة (نفس أدوات كارت الصفحة بره).
+  /// refresh: يعيد بناء المعاينة بعد أي تغيير، ولو مفيش صفحات بيقفلها.
+  final Widget Function(BuildContext context, int index, VoidCallback refresh)?
+      bottomBarBuilder;
+  const ZoomPage(
+      {super.key,
+      required this.child,
+      this.pages,
+      this.initialIndex = 0,
+      this.pageBuilder,
+      this.livePageCount,
+      this.bottomBarBuilder});
   @override
   State<ZoomPage> createState() => _ZoomPageState();
 }
@@ -6482,11 +6497,31 @@ class _ZoomPageState extends State<ZoomPage> {
   late final PageController _pc;
   late int _idx;
 
+  int get _count => widget.livePageCount?.call() ?? widget.pages?.length ?? 1;
+
+  /// بعد تغيير من أدوات الصفحة: المعاينة تتحدّث، ولو الصفحات خلصت تتقفل
+  /// وترجع للقايمة (رسالة التراجع عن المسح بتفضل ظاهرة هناك).
+  void _refresh() {
+    if (!mounted) return;
+    final n = _count;
+    if (n <= 0) {
+      Navigator.of(context).pop();
+      return;
+    }
+    final target = _idx.clamp(0, n - 1);
+    setState(() => _idx = target);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _pc.hasClients && (_pc.page?.round() ?? target) != target) {
+        _pc.jumpToPage(target);
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
-    final n = widget.pages?.length ?? 1;
-    _idx = widget.initialIndex.clamp(0, n - 1);
+    final n = _count;
+    _idx = n <= 0 ? 0 : widget.initialIndex.clamp(0, n - 1);
     _pc = PageController(initialPage: _idx);
   }
 
@@ -6499,22 +6534,35 @@ class _ZoomPageState extends State<ZoomPage> {
   @override
   Widget build(BuildContext context) {
     final pages = widget.pages;
-    final multi = pages != null && pages.length > 1;
+    final count = _count;
+    final idx = count <= 0 ? 0 : _idx.clamp(0, count - 1);
+    final live = widget.pageBuilder != null;
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: multi ? Text('${_idx + 1} / ${pages.length}', textDirection: TextDirection.ltr) : null,
+        title: count > 0 && (count > 1 || live)
+            ? Text('${idx + 1} / $count', textDirection: TextDirection.ltr)
+            : null,
       ),
-      body: multi
-          ? PageView.builder(
-              controller: _pc,
-              itemCount: pages.length,
-              onPageChanged: (i) => setState(() => _idx = i),
-              itemBuilder: (_, i) => _ZoomChild(child: pages[i]),
-            )
-          : _ZoomChild(child: widget.child),
+      body: count <= 0
+          ? const SizedBox.shrink()
+          : (count > 1 || live)
+              ? PageView.builder(
+                  controller: _pc,
+                  itemCount: count,
+                  onPageChanged: (i) => setState(() => _idx = i),
+                  itemBuilder: (_, i) => _ZoomChild(
+                      child: widget.pageBuilder?.call(i) ?? pages![i]),
+                )
+              : _ZoomChild(child: widget.child),
+      bottomNavigationBar: widget.bottomBarBuilder == null || count <= 0
+          ? null
+          : SafeArea(
+              child: Container(
+                  color: Colors.black,
+                  child: widget.bottomBarBuilder!(context, idx, _refresh))),
     );
   }
 }
@@ -16893,25 +16941,6 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
         show ? 'اتضافت ورقة البيانات على الصفحة' : 'اتشالت ورقة البيانات من الصفحة');
   }
 
-  /// زرار إظهار/إخفاء الورقة: نفس التبديل بالظبط.
-  Future<void> _toggleTag(String path) async {
-    final show = noTags.contains(path);
-    if (show) {
-      await Store.showTag(path);
-    } else {
-      await Store.hideTag(path);
-    }
-    if (built != null) await Store.clearPdf(); // الـ PDF القديم مبقاش مظبوط
-    if (!mounted) return;
-    setState(() {
-      if (show) {
-        noTags.remove(path);
-      } else {
-        noTags.add(path);
-      }
-      built = null;
-    });
-  }
 
   /// تعليم إيصال "احتفظ بيها": بعد الإرسال وعدّي ١٢ ساعة يروح للأرشيف بدل ما يتمسح.
   Future<void> _toggleKeep(String path) async {
@@ -17577,7 +17606,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   }
 
   /// مسح مع "تراجع": الملف بيتمسح فعلاً بعد ما الرسالة تختفي من غير ما تضغط تراجع.
-  Future<void> _remove(int i) async {
+  Future<void> _remove(int i, {VoidCallback? onChanged}) async {
     if (i < 0 || i >= imgs.length) return;
     final path = imgs[i];
     final messenger = ScaffoldMessenger.of(context);
@@ -17594,6 +17623,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       if (_selected == path) _selected = null;
       built = null;
     });
+    onChanged?.call(); // المعاينة المفتوحة تتحدّث/تتقفل على طول، مش بعد رسالة التراجع
     final ctrl = messenger.showSnackBar(SnackBar(
       content: const Text('اتمسح الإيصال'),
       duration: const Duration(seconds: 6),
@@ -17607,6 +17637,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             if (!imgs.contains(path)) imgs.insert(i.clamp(0, imgs.length), path);
             built = null;
           });
+          onChanged?.call();
         },
       ),
     ));
@@ -17814,6 +17845,92 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     return false;
   }
 
+  /// أدوات كارت الصفحة: نفسها بره على الكارت وجوه الصفحة المفتوحة.
+  /// زرار واحد بس لورقة البيانات بيبدّل إظهار/إخفاء.
+  /// [refresh] بتاع المعاينة المفتوحة: يعيد بناءها بعد أي تغيير.
+  Widget _pageTools(String path, int i,
+      {bool dark = false, VoidCallback? refresh, BuildContext? sheetContext}) {
+    final cs = Theme.of(context).colorScheme;
+    final selected = _selected == path;
+    final base = dark ? Colors.white : null;
+    final accent = dark ? kAccent : cs.primary;
+    return Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+      IconButton(
+          tooltip: selected ? 'إلغاء تحديد الصورة' : 'تحديد الصورة للإضافة جواها',
+          icon: Icon(selected
+              ? Icons.check_circle_rounded
+              : Icons.radio_button_unchecked_rounded),
+          color: selected ? accent : base,
+          onPressed: busy
+              ? null
+              : () {
+                  _toggleSelect(path);
+                  refresh?.call();
+                }),
+      IconButton(
+          tooltip: noTags.contains(path)
+              ? 'إضافة ورقة البيانات'
+              : 'إزالة ورقة البيانات',
+          icon: Icon(Icons.label_rounded,
+              color: noTags.contains(path)
+                  ? accent
+                  : (dark
+                      ? Colors.white.withAlpha(110)
+                      : cs.onSurfaceVariant.withAlpha(110))),
+          onPressed: busy
+              ? null
+              : () async {
+                  await _addTag(path);
+                  refresh?.call();
+                }),
+      IconButton(
+          tooltip: 'استخراج النص',
+          icon: Icon(Icons.text_snippet_outlined, color: base),
+          onPressed:
+              busy ? null : () => showOcrTextSheet(sheetContext ?? context, path)),
+      IconButton(
+          tooltip: 'تعديل',
+          icon: Icon(Icons.tune_rounded, color: base),
+          onPressed: busy
+              ? null
+              : () async {
+                  await _edit(i);
+                  refresh?.call();
+                }),
+      IconButton(
+          tooltip: 'مسح',
+          icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+          onPressed: (busy && progress != null)
+              ? null
+              : () => unawaited(_remove(i, onChanged: refresh))), // cam: المسح مش بيتعطل بسبب حفظ صورة جديدة
+    ]);
+  }
+
+  /// فتح الصفحة: نفس خيارات كارت الصفحة ظاهرة جوه، والسحب بين الصفحات
+  /// بيبدّل الأدوات للصفحة اللي وصلتلها.
+  void _openPreview(int i) {
+    Navigator.push(
+        context,
+        MaterialPageRoute(
+            builder: (_) => ZoomPage(
+                initialIndex: i,
+                livePageCount: () => imgs.length,
+                pageBuilder: (idx) {
+                  final p = imgs[idx.clamp(0, imgs.length - 1)];
+                  return ReceiptPreview(
+                      path: p, tag: tag!, showTag: !noTags.contains(p));
+                },
+                bottomBarBuilder: (ctx, idx, refresh) {
+                  final p = imgs[idx.clamp(0, imgs.length - 1)];
+                  return _pageTools(p, idx,
+                      dark: true, refresh: refresh, sheetContext: ctx);
+                },
+                child: ReceiptPreview(
+                    path: imgs[i],
+                    tag: tag!,
+                    showTag: !noTags.contains(imgs[i])))));
+  }
+
   Widget _item(int i) => _card(imgs[i], i, false);
 
   Widget _card(String path, int i, bool searching) {
@@ -17830,17 +17947,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       margin: const EdgeInsets.symmetric(vertical: 4),
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(
-                builder: (_) => ZoomPage(
-                    initialIndex: i,
-                    pages: [
-                      for (final p in imgs)
-                        ReceiptPreview(path: p, tag: tag!, showTag: !noTags.contains(p))
-                    ],
-                    child: ReceiptPreview(
-                        path: path, tag: tag!, showTag: !noTags.contains(path))))),
+        onTap: () => _openPreview(i),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
           child: Column(children: [
@@ -17889,42 +17996,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                     child: const Padding(
                         padding: EdgeInsets.all(8), child: Icon(Icons.drag_handle_rounded))),
             ]),
-            Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-              IconButton(
-                  tooltip: selected ? 'إلغاء تحديد الصورة' : 'تحديد الصورة للإضافة جواها',
-                  icon: Icon(selected
-                      ? Icons.check_circle_rounded
-                      : Icons.radio_button_unchecked_rounded),
-                  color: selected ? cs.primary : null,
-                  onPressed: busy ? null : () => _toggleSelect(path)),
-              IconButton(
-                  tooltip: noTags.contains(path)
-                      ? 'إضافة ورقة البيانات'
-                      : 'إزالة ورقة البيانات',
-                  icon: Icon(Icons.label_rounded,
-                      color: noTags.contains(path)
-                          ? cs.primary
-                          : cs.onSurfaceVariant.withAlpha(110)),
-                  onPressed: busy ? null : () => _addTag(path)),
-              IconButton(
-                  tooltip: 'استخراج النص',
-                  icon: const Icon(Icons.text_snippet_outlined),
-                  onPressed: busy ? null : () => showOcrTextSheet(context, path)),
-              IconButton(
-                  tooltip: noTags.contains(path) ? 'إظهار الورقة' : 'إخفاء الورقة',
-                  icon: Icon(noTags.contains(path)
-                      ? Icons.label_off_rounded
-                      : Icons.label_outline_rounded),
-                  onPressed: busy ? null : () => _toggleTag(path)),
-              IconButton(
-                  tooltip: 'تعديل',
-                  icon: const Icon(Icons.tune_rounded),
-                  onPressed: busy ? null : () => _edit(i)),
-              IconButton(
-                  tooltip: 'مسح',
-                  icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
-                  onPressed: (busy && progress != null) ? null : () => _remove(i)), // cam: المسح مش بيتعطل بسبب حفظ صورة جديدة
-            ]),
+            _pageTools(path, i),
           ]),
         ),
       ),
