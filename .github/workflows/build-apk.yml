@@ -131,6 +131,33 @@ jobs:
           s = s.replace('<application', perms + '<application', 1)
           # رامات أكبر للتطبيق: ضغط الصور الكبيرة كان بيخلّص الذاكرة ويقفل التطبيق
           s = s.replace('<application', '<application android:largeHeap="true"', 1)
+          # فتح صورة/PDF من بره (واتساب «فتح باستخدام» والمشاركة): صورة للباتش وPDF للإيصالات
+          if 'android.intent.action.SEND' not in s:
+              filters = (
+                  '        <intent-filter>\n'
+                  '            <action android:name="android.intent.action.VIEW"/>\n'
+                  '            <category android:name="android.intent.category.DEFAULT"/>\n'
+                  '            <category android:name="android.intent.category.BROWSABLE"/>\n'
+                  '            <data android:scheme="content"/>\n'
+                  '            <data android:scheme="file"/>\n'
+                  '            <data android:mimeType="image/*"/>\n'
+                  '            <data android:mimeType="application/pdf"/>\n'
+                  '        </intent-filter>\n'
+                  '        <intent-filter>\n'
+                  '            <action android:name="android.intent.action.SEND"/>\n'
+                  '            <category android:name="android.intent.category.DEFAULT"/>\n'
+                  '            <data android:mimeType="image/*"/>\n'
+                  '            <data android:mimeType="application/pdf"/>\n'
+                  '        </intent-filter>\n'
+                  '        <intent-filter>\n'
+                  '            <action android:name="android.intent.action.SEND_MULTIPLE"/>\n'
+                  '            <category android:name="android.intent.category.DEFAULT"/>\n'
+                  '            <data android:mimeType="image/*"/>\n'
+                  '            <data android:mimeType="application/pdf"/>\n'
+                  '        </intent-filter>\n'
+                  '    ')
+              assert '</activity>' in s, 'activity close tag not found'
+              s = s.replace('</activity>', filters + '</activity>', 1)
           open(p, 'w', encoding='utf-8').write(s)
           print(s)
           PY
@@ -165,6 +192,10 @@ jobs:
               private var camEnabled = false
               private var sensorManager: SensorManager? = null
               private var tiltListener: SensorEventListener? = null
+              private var openChannel: MethodChannel? = null
+              private val pendingOpened = mutableListOf<Map<String, Any?>>()
+              private var pickResult: MethodChannel.Result? = null
+              private var createResult: MethodChannel.Result? = null
 
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
@@ -220,6 +251,107 @@ jobs:
                           result.notImplemented()
                       }
                   }
+
+                  // فتح ملف من بره (واتساب/مشاركة/مختار النظام) والحفظ على نفس
+                  // الملف في مكانه بنفس الـ URI أو إنشاء ملف جديد بمختار النظام
+                  val openCh = MethodChannel(messenger, "a2r/open_files")
+                  openChannel = openCh
+                  openCh.setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "takePending" -> {
+                              val out: List<Map<String, Any?>>
+                              synchronized(pendingOpened) {
+                                  out = pendingOpened.toList()
+                                  pendingOpened.clear()
+                              }
+                              result.success(out)
+                          }
+                          "pickFile" -> {
+                              if (pickResult != null) {
+                                  result.error("busy", "في اختيار ملف شغال", null)
+                              } else {
+                                  pickResult = result
+                                  val pdfOnly = (call.arguments as? Map<*, *>)?.get("pdfOnly") as? Boolean ?: false
+                                  val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                  i.addCategory(Intent.CATEGORY_OPENABLE)
+                                  if (pdfOnly) {
+                                      i.type = "application/pdf"
+                                  } else {
+                                      i.type = "*/*"
+                                      i.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "application/pdf"))
+                                  }
+                                  i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                      Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                      Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                                  try {
+                                      startActivityForResult(i, 4101)
+                                  } catch (e: Exception) {
+                                      pickResult = null
+                                      result.error("no_picker", e.message, null)
+                                  }
+                              }
+                          }
+                          "createFile" -> {
+                              if (createResult != null) {
+                                  result.error("busy", "في إنشاء ملف شغال", null)
+                              } else {
+                                  createResult = result
+                                  val args = call.arguments as? Map<*, *>
+                                  val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                  i.addCategory(Intent.CATEGORY_OPENABLE)
+                                  i.type = (args?.get("mime") as? String) ?: "application/octet-stream"
+                                  i.putExtra(Intent.EXTRA_TITLE, (args?.get("name") as? String) ?: "file")
+                                  i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                      Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                      Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                                  try {
+                                      startActivityForResult(i, 4102)
+                                  } catch (e: Exception) {
+                                      createResult = null
+                                      result.error("no_picker", e.message, null)
+                                  }
+                              }
+                          }
+                          "canWrite" -> {
+                              val uri = Uri.parse((call.arguments as? Map<*, *>)?.get("uri") as? String ?: "")
+                              result.success(canWriteUri(uri))
+                          }
+                          "writeUri" -> {
+                              val args = call.arguments as? Map<*, *>
+                              val uri = Uri.parse((args?.get("uri") as? String) ?: "")
+                              val path = (args?.get("path") as? String) ?: ""
+                              Thread {
+                                  val r = try {
+                                      val outs = contentResolver.openOutputStream(uri, "wt")
+                                          ?: throw Exception("تعذر فتح الملف الأصلي للكتابة")
+                                      outs.use { o ->
+                                          java.io.File(path).inputStream().use { ins -> ins.copyTo(o) }
+                                          o.flush()
+                                      }
+                                      mapOf<String, Any?>("ok" to true)
+                                  } catch (e: Exception) {
+                                      mapOf<String, Any?>("ok" to false, "error" to (e.message ?: e.javaClass.simpleName))
+                                  }
+                                  runOnUiThread { result.success(r) }
+                              }.start()
+                          }
+                          "renderPdf" -> {
+                              val args = call.arguments as? Map<*, *>
+                              val path = (args?.get("path") as? String) ?: ""
+                              val outDir = (args?.get("outDir") as? String) ?: ""
+                              Thread {
+                                  try {
+                                      val pages = renderPdfPages(path, outDir)
+                                      runOnUiThread { result.success(pages) }
+                                  } catch (e: Exception) {
+                                      runOnUiThread { result.error("render", e.message, null) }
+                                  }
+                              }.start()
+                          }
+                          else -> result.notImplemented()
+                      }
+                  }
+                  handleOpenedIntent(intent)
 
                   // ميزان الاستقامة: قراءات الحساس [x, y, z] لـ main.dart
                   EventChannel(messenger, "a2r/tilt").setStreamHandler(object : EventChannel.StreamHandler {
@@ -309,6 +441,207 @@ jobs:
                   return res(true, "ok", "")
               }
 
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  handleOpenedIntent(intent)
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == 4101) {
+                      val r = pickResult
+                      pickResult = null
+                      if (r == null) return
+                      val uri = data?.data
+                      if (resultCode != RESULT_OK || uri == null) {
+                          r.success(null)
+                          return
+                      }
+                      val flags = (data?.flags ?: 0) or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                          Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                      Thread {
+                          val m = copyOpened(uri, flags)
+                          runOnUiThread { r.success(m) }
+                      }.start()
+                  } else if (requestCode == 4102) {
+                      val r = createResult
+                      createResult = null
+                      if (r == null) return
+                      val uri = data?.data
+                      if (resultCode != RESULT_OK || uri == null) {
+                          r.success(null)
+                          return
+                      }
+                      takePersistable(uri, (data?.flags ?: 0) or
+                          Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                          Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                          Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                      r.success(mapOf(
+                          "path" to "",
+                          "uri" to uri.toString(),
+                          "name" to displayName(uri),
+                          "mime" to (contentResolver.getType(uri) ?: "")))
+                  }
+              }
+
+              // ملف وصل من بره: ننسخه جوه البرنامج للشغل، ونحتفظ بعنوان الأصل
+              // (URI) واسمه عشان الحفظ يرجع على نفس الملف في مكانه.
+              private fun handleOpenedIntent(src: Intent?) {
+                  if (src == null) return
+                  val action = src.action ?: return
+                  if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND &&
+                      action != Intent.ACTION_SEND_MULTIPLE) return
+                  val uris = mutableListOf<Uri>()
+                  src.data?.let { uris.add(it) }
+                  try {
+                      if (action == Intent.ACTION_SEND) {
+                          @Suppress("DEPRECATION")
+                          (src.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)?.let { uris.add(it) }
+                      } else if (action == Intent.ACTION_SEND_MULTIPLE) {
+                          @Suppress("DEPRECATION")
+                          src.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+                      }
+                  } catch (e: Exception) {
+                  }
+                  if (uris.isEmpty()) {
+                      src.clipData?.let { cd ->
+                          for (i in 0 until cd.itemCount) cd.getItemAt(i).uri?.let { uris.add(it) }
+                      }
+                  }
+                  if (uris.isEmpty()) return
+                  val flags = src.flags
+                  setIntent(Intent())
+                  Thread {
+                      val out = mutableListOf<Map<String, Any?>>()
+                      for (u in uris.distinct()) copyOpened(u, flags)?.let { out.add(it) }
+                      runOnUiThread {
+                          synchronized(pendingOpened) { pendingOpened.addAll(out) }
+                          if (out.isNotEmpty()) openChannel?.invokeMethod("opened", null)
+                      }
+                  }.start()
+              }
+
+              private fun takePersistable(uri: Uri, flags: Int) {
+                  if ((flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) == 0) return
+                  var take = 0
+                  if ((flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
+                      take = take or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                  }
+                  if ((flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0) {
+                      take = take or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                  }
+                  if (take == 0) return
+                  try {
+                      contentResolver.takePersistableUriPermission(uri, take)
+                  } catch (e: Exception) {
+                      // إذن الكتابة مش معروض: نجرب القراية بس عشان الملف يفضل يتفتح
+                      try {
+                          contentResolver.takePersistableUriPermission(
+                              uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                      } catch (e2: Exception) {
+                      }
+                  }
+              }
+
+              private fun displayName(uri: Uri): String {
+                  try {
+                      contentResolver.query(uri,
+                          arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                          null, null, null)?.use { c ->
+                          if (c.moveToFirst()) return c.getString(0) ?: ""
+                      }
+                  } catch (e: Exception) {
+                  }
+                  return ""
+              }
+
+              private fun copyOpened(uri: Uri, flags: Int): Map<String, Any?>? {
+                  return try {
+                      takePersistable(uri, flags)
+                      val mime = contentResolver.getType(uri) ?: ""
+                      var name = displayName(uri)
+                      if (name.isEmpty()) {
+                          name = if (mime == "application/pdf") "file.pdf" else "image.jpg"
+                      }
+                      if (!name.contains('.')) {
+                          name += when (mime) {
+                              "application/pdf" -> ".pdf"
+                              "image/png" -> ".png"
+                              "image/webp" -> ".webp"
+                              else -> ".jpg"
+                          }
+                      }
+                      val safe = name.map { ch ->
+                          if (ch.isLetterOrDigit() || ch == '.' || ch == '-' || ch == '_' || ch == ' ') ch else '_'
+                      }.joinToString("")
+                      val dir = java.io.File(filesDir, "opened")
+                      dir.mkdirs()
+                      val dst = java.io.File(dir, System.currentTimeMillis().toString() + "_" + safe)
+                      val input = contentResolver.openInputStream(uri) ?: return null
+                      input.use { ins -> dst.outputStream().use { outs -> ins.copyTo(outs) } }
+                      mapOf("path" to dst.absolutePath, "uri" to uri.toString(),
+                          "name" to name, "mime" to mime)
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              private fun canWriteUri(uri: Uri): Boolean {
+                  return try {
+                      for (p in contentResolver.persistedUriPermissions) {
+                          if (p.uri == uri && p.isWritePermission) return true
+                      }
+                      checkUriPermission(uri, android.os.Process.myPid(),
+                          android.os.Process.myUid(),
+                          Intent.FLAG_GRANT_WRITE_URI_PERMISSION) ==
+                          android.content.pm.PackageManager.PERMISSION_GRANTED
+                  } catch (e: Exception) {
+                      false
+                  }
+              }
+
+              // صفحات الـ PDF صور JPEG (PdfRenderer) بنفس شكل الصفحة، من غير إضافة عليها
+              private fun renderPdfPages(path: String, outDir: String): List<String> {
+                  val dir = java.io.File(outDir)
+                  dir.mkdirs()
+                  val pfd = android.os.ParcelFileDescriptor.open(
+                      java.io.File(path), android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                  val renderer = android.graphics.pdf.PdfRenderer(pfd)
+                  val out = mutableListOf<String>()
+                  try {
+                      for (i in 0 until renderer.pageCount) {
+                          val page = renderer.openPage(i)
+                          try {
+                              var scale = 2480.0 / page.width
+                              if (scale > 4.0) scale = 4.0
+                              val maxScaleH = 3508.0 / page.height
+                              if (scale > maxScaleH) scale = maxScaleH
+                              if (scale < 1.0 && page.width <= 2480 && page.height <= 3508) scale = 1.0
+                              val w = (page.width * scale).toInt().coerceAtLeast(1)
+                              val h = (page.height * scale).toInt().coerceAtLeast(1)
+                              val bmp = android.graphics.Bitmap.createBitmap(
+                                  w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                              bmp.eraseColor(android.graphics.Color.WHITE)
+                              page.render(bmp, null, null,
+                                  android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                              val f = java.io.File(dir, "page_" + i + ".jpg")
+                              f.outputStream().use { o ->
+                                  bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, o)
+                              }
+                              bmp.recycle()
+                              out.add(f.absolutePath)
+                          } finally {
+                              page.close()
+                          }
+                      }
+                  } finally {
+                      renderer.close()
+                      pfd.close()
+                  }
+                  return out
+              }
+
               private fun stopTilt() {
                   val l = tiltListener
                   if (l != null) sensorManager?.unregisterListener(l)
@@ -337,7 +670,7 @@ jobs:
           }
           """.replace('PKG', pkg)
           open(p, 'w', encoding='utf-8').write(code)
-          assert '"a2r/cam_hw"' in code and '"a2r/tilt"' in code and '"a2r/update"' in code
+          assert '"a2r/cam_hw"' in code and '"a2r/tilt"' in code and '"a2r/update"' in code and '"a2r/open_files"' in code
           print(p, pkg)
           PY
 
