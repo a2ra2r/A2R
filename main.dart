@@ -9144,10 +9144,12 @@ class ExternalSave {
     return doc.save();
   }
 
-  static Future<bool> canWrite(String uri) async {
+  static Future<bool> canWrite(String uri, [String name = '']) async {
     if (uri.isEmpty) return false;
     try {
-      return await OpenedFiles._ch.invokeMethod<bool>('canWrite', {'uri': uri}) ?? false;
+      return await OpenedFiles._ch
+              .invokeMethod<bool>('canWrite', {'uri': uri, 'name': name}) ??
+          false;
     } catch (e, st) {
       AppLog.e('extSave.canWrite', e, st);
       return false;
@@ -9156,10 +9158,11 @@ class ExternalSave {
 
   /// كتابة ملف جاهز فوق عنوان بره. error فاضية = نجاح، وpermission يعني
   /// الفشل سببه إذن الكتابة (العنوان جاي قراية بس من تطبيق تاني).
-  static Future<({String? error, bool permission})> writeUri(String uri, String path) async {
+  static Future<({String? error, bool permission})> writeUri(String uri, String path,
+      [String name = '']) async {
     try {
-      final r = await OpenedFiles._ch
-          .invokeMapMethod<String, Object?>('writeUri', {'uri': uri, 'path': path});
+      final r = await OpenedFiles._ch.invokeMapMethod<String, Object?>(
+          'writeUri', {'uri': uri, 'path': path, 'name': name});
       if (r?['ok'] == true) return (error: null, permission: false);
       return (
         error: (r?['error'] ?? 'تعذر الكتابة على الملف').toString(),
@@ -9168,6 +9171,27 @@ class ExternalSave {
     } catch (e, st) {
       AppLog.e('extSave.writeUri', e, st);
       return (error: errText(e), permission: false);
+    }
+  }
+
+  /// إذن الوصول لكل الملفات: من غيره النظام مش بيوري التطبيق ملفات
+  /// التطبيقات التانية، فمكان الأصلي ما بيتعرفش والمختار بيفتح «الأحدث»
+  /// والملف مش بينهم. بالإذن ده مرة واحدة الحفظ بيبقى مباشر.
+  static Future<bool> allFilesAccess() async {
+    try {
+      return await OpenedFiles._ch.invokeMethod<bool>('allFilesAccess') ?? false;
+    } catch (e, st) {
+      AppLog.e('extSave.allFiles', e, st);
+      return false;
+    }
+  }
+
+  static Future<bool> requestAllFiles() async {
+    try {
+      return await OpenedFiles._ch.invokeMethod<bool>('requestAllFiles') ?? false;
+    } catch (e, st) {
+      AppLog.e('extSave.requestAllFiles', e, st);
+      return false;
     }
   }
 
@@ -9203,8 +9227,8 @@ class ExternalSave {
   static Future<ExternalSameOutcome> saveSameInteractive(
       BuildContext context, ExternalOrigin o, String tmpPath,
       {required Future<void> Function() persistOrigin}) async {
-    if (await canWrite(o.uri)) {
-      final w = await writeUri(o.uri, tmpPath);
+    if (await canWrite(o.uri, o.name)) {
+      final w = await writeUri(o.uri, tmpPath, o.name);
       if (w.error == null) return ExternalSameOutcome.saved;
       if (!w.permission) {
         if (!context.mounted) return ExternalSameOutcome.aborted;
@@ -9218,11 +9242,55 @@ class ExternalSave {
     }
     var title = 'محتاجين إذن كتابة على نفس الملف';
     var body =
-        '«${o.name}» اتفتح من تطبيق تاني بإذن قراية بس، فمش هنقدر نكتب فوقه على طول.\nالمختار هيفتح على مكان الملف على طول، اختار نفس الملف «${o.name}» مرة واحدة عشان يدّينا إذن كتابة ثابت، وبعدها هنحفظ فوقه في مكانه، والحفظ الجاي هيبقى مباشر من غير اختيار تاني.';
+        '«${o.name}» اتفتح من تطبيق تاني بإذن قراية بس، فمش هنقدر نكتب فوقه على طول.\nاسمح بالوصول لكل الملفات مرة واحدة وهنلاقي الملف في مكانه ونحفظ فوقه مباشر من غير ما تدوّر عليه في المختار. أو اختار نفس الملف «${o.name}» مرة واحدة من المختار عشان يدّينا إذن كتابة ثابت.';
     while (true) {
       if (!context.mounted) return ExternalSameOutcome.aborted;
-      final choice = await askExternalPickSame(context, title, body);
+      final granted = await allFilesAccess();
+      if (!context.mounted) return ExternalSameOutcome.aborted;
+      final choice = await askExternalPickSame(context, title, body,
+          showAllFiles: !granted);
       if (choice == 'new') return ExternalSameOutcome.wantNew;
+      if (choice == 'allfiles') {
+        final opened = await requestAllFiles();
+        if (!opened) {
+          title = 'معرفناش نفتح صفحة الإذن';
+          body =
+              'افتح إعدادات التطبيق واسمح بـ«الوصول لكل الملفات»، أو اختار نفس الملف «${o.name}» من المختار. مفيش حاجة اتحفظت لسه.';
+          continue;
+        }
+        if (context.mounted) {
+          snack(context, 'فعّل «السماح بالوصول لإدارة كل الملفات» وارجع، وهنحفظ على طول');
+        }
+        // نستنى رجوعه من الإعدادات بالإذن، وبعدها نحفظ مباشر
+        var saved = false;
+        for (var i = 0; i < 180; i++) {
+          await Future.delayed(const Duration(seconds: 1));
+          if (!context.mounted) return ExternalSameOutcome.aborted;
+          if (await canWrite(o.uri, o.name)) {
+            final w = await writeUri(o.uri, tmpPath, o.name);
+            if (w.error == null) {
+              saved = true;
+              break;
+            }
+            if (!w.permission) break;
+          }
+          if (await allFilesAccess()) {
+            // الإذن اتفعّل بس الملف لسه مش باين: نكمل للحوار والمختار
+            // هيفتح على مكانه بعد البحث في التخزين
+            await Future.delayed(const Duration(seconds: 2));
+            if (await canWrite(o.uri, o.name)) {
+              final w = await writeUri(o.uri, tmpPath, o.name);
+              if (w.error == null) saved = true;
+            }
+            break;
+          }
+        }
+        if (saved) return ExternalSameOutcome.saved;
+        title = 'لسه محتاجين إذن كتابة على نفس الملف';
+        body =
+            'لو فعّلت إذن الوصول لكل الملفات اختار نفس الملف «${o.name}» من المختار، والمفروض يفتح على مكانه على طول. أو اعمل ملف جديد بالتعديل. مفيش حاجة اتحفظت لسه.';
+        continue;
+      }
       if (choice != 'pick') {
         if (context.mounted) snack(context, 'مفيش حاجة اتحفظت على «${o.name}»');
         return ExternalSameOutcome.aborted;
@@ -9261,7 +9329,7 @@ class ExternalSave {
       if (picked.name.isNotEmpty) o.name = picked.name;
       if (picked.mime.isNotEmpty) o.mime = picked.mime;
       await persistOrigin();
-      final w = await writeUri(o.uri, tmpPath);
+      final w = await writeUri(o.uri, tmpPath, o.name);
       if (w.error == null) return ExternalSameOutcome.saved;
       if (!context.mounted) return ExternalSameOutcome.aborted;
       final wantNew = await askExternalNewInstead(
@@ -9399,7 +9467,8 @@ Future<bool> askExternalNewInstead(BuildContext context, String title, String bo
 /// العنوان اللي وصل قراية بس: شرح واختيار نفس الملف مرة واحدة من مختار
 /// النظام عشان إذن كتابة ثابت، أو ملف جديد، أو إلغاء من غير أي حفظ.
 /// بيرجّع 'pick' أو 'new' أو null (إلغاء).
-Future<String?> askExternalPickSame(BuildContext context, String title, String body) {
+Future<String?> askExternalPickSame(BuildContext context, String title, String body,
+    {bool showAllFiles = false}) {
   return showDialog<String>(
     context: context,
     builder: (c) => Directionality(
@@ -9409,6 +9478,17 @@ Future<String?> askExternalPickSame(BuildContext context, String title, String b
         content: Column(mainAxisSize: MainAxisSize.min, children: [
           Text(body),
           const SizedBox(height: 16),
+          if (showAllFiles) ...[
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () => Navigator.pop(c, 'allfiles'),
+                icon: const Icon(Icons.folder_special_rounded, size: 18),
+                label: const Text('اسمح بالوصول لكل الملفات (مرة واحدة)'),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
