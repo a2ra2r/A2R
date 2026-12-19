@@ -9457,7 +9457,12 @@ class ExternalOrigin {
     if (raw == null || raw.isEmpty) return null;
     try {
       final j = jsonDecode(raw);
-      if (j is! Map || (j['u'] ?? '').toString().isEmpty) return null;
+      // ملف اتفتح من زرار الفولدر/من بره ولسه عنوانه مش معانا: الاسم لوحده
+      // كفاية عشان يتعرف إنه ملف خارجي، والحفظ هيطلب اختيار نفس الملف مرة واحدة
+      if (j is! Map ||
+          ((j['u'] ?? '').toString().isEmpty && (j['n'] ?? '').toString().isEmpty)) {
+        return null;
+      }
       return ExternalOrigin(
           uri: j['u'].toString(),
           name: (j['n'] ?? '').toString(),
@@ -9509,6 +9514,31 @@ class ExternalSave {
 
   static String snapOf(List<String> paths, [String extra = '']) =>
       '${[for (final p in paths) fileSnap(p)].join('|')}#$extra';
+
+  /// بصمة شاملة لأي تعديل: ملف الصورة ونسختها الأصلية وكل إعدادات التعديل
+  /// المتسجلة عليها (فلتر/تدوير/زاوية/تباين/سطوع/حدة/مستويات/فلتر منطقة
+  /// في edit، ولسه مش مرسوم pendingEdit، وورقة البيانات notag/asis،
+  /// والتحسين الجاهز enh، ومكان الورقة pos، والجودة) + مفاتيح عامة
+  /// [prefKeys] + [extra] من الشاشة (ترتيب/اختيار فلتر/علامات...).
+  /// كده أي تعديل ولو بسيط بيغيّر البصمة ويظهر اختيار الحفظ، مش بس
+  /// القص والمسح والإضافة اللي بيغيّروا مسار الملف أو عدد الصفحات.
+  static Future<String> snapOfAsync(List<String> paths,
+      [String extra = '', List<String> prefKeys = const []]) async {
+    final p = await SharedPreferences.getInstance();
+    String perPath(String path) => [
+          fileSnap(path),
+          fileSnap(Store.baseOf(path)),
+          p.getString('edit:$path') ?? '',
+          p.getBool('pendingEdit:$path') ?? false,
+          p.getBool('notag:$path') ?? false,
+          p.getBool('asis:$path') ?? false,
+          p.getBool('enh:$path') ?? false,
+          p.getString('pos:$path') ?? '',
+          p.getString('quality:$path') ?? '',
+        ].join(',');
+    final globals = [for (final k in prefKeys) '$k=${p.get(k)}'].join(',');
+    return 'v2:${[for (final path in paths) perPath(path)].join('|')}#$extra#$globals';
+  }
 
   static String extOf(String name, String mime, String fallback) {
     final n = name.toLowerCase();
@@ -10093,7 +10123,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   /// صورة من بره = باتش: صورة واحدة تبقى صورة الباتش، وأكتر من صورة يبقوا
   /// باتشات جنب بعض (زي «ضيف باتش») وينفع تضيف صورة باتش تانية من جوه.
-  Future<void> _importBatchImages(List<OpenedFile> files) async {
+  Future<void> _importBatchImages(List<OpenedFile> files,
+      {bool external = true}) async {
     List<String> imgs;
     try {
       imgs = await _withOpenedProgress('بنفتح الصورة في الباتش…',
@@ -10102,10 +10133,17 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       if (mounted) snack(context, 'تعذر فتح الصورة في الباتش: ${errText(e)} (الملف في «ملفاتي»)');
       return;
     }
-    // ملف واحد من بره له أصل نرجع نحفظ عليه؛ أكتر من صورة مفيش ملف واحد نكتب فوقه
-    final origin = files.length == 1 && files.single.uri.isNotEmpty
+    // ملف واحد من بره (زرار الفولدر/فتح باستخدام/مشاركة) له أصل نرجع
+    // نحفظ عليه حتى لو عنوانه موصلش (الحفظ هيطلب اختيار نفس الملف مرة
+    // واحدة)؛ أكتر من صورة مفيش ملف واحد نكتب فوقه، وملف «ملفاتي»
+    // الداخلي مش ملف خارجي
+    final origin = external && files.length == 1
         ? ExternalOrigin(
-            uri: files.single.uri, name: files.single.name, mime: files.single.mime)
+            uri: files.single.uri,
+            name: files.single.name.isEmpty
+                ? files.single.path.split('/').last
+                : files.single.name,
+            mime: files.single.mime)
         : null;
     await _openBatchImages(imgs, origin: origin);
   }
@@ -10149,7 +10187,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   /// PDF من بره = ملف إيصالات: كل صفحة فيه تبقى صفحة في ملف الإيصالات،
   /// وينفع تضيف/تمسح إيصال من جوه بعد ما يفتح.
-  Future<void> _importReceiptPdfs(List<OpenedFile> files) async {
+  Future<void> _importReceiptPdfs(List<OpenedFile> files,
+      {bool external = true}) async {
     List<String> pages;
     try {
       pages = await _withOpenedProgress('بنفتح ملف PDF في الإيصالات…',
@@ -10165,9 +10204,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     await Store.stashCurrent(false); // الإيصالات اللي كانت مفتوحة تروح «ملفاتي»
     await ExternalOrigin.store(
         false,
-        files.length == 1 && files.single.uri.isNotEmpty
+        external && files.length == 1
             ? ExternalOrigin(
-                uri: files.single.uri, name: files.single.name, mime: files.single.mime)
+                uri: files.single.uri,
+                name: files.single.name.isEmpty
+                    ? files.single.path.split('/').last
+                    : files.single.name,
+                mime: files.single.mime)
             : null);
     for (final pg in pages) {
       await Store.addToDraft(pg);
@@ -10350,9 +10393,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     final f = OpenedFile(path: copy, name: path.split('/').last);
     if (OpenedFiles.isPdf(path)) {
-      await _importReceiptPdfs([f]);
+      await _importReceiptPdfs([f], external: false);
     } else {
-      await _importBatchImages([f]);
+      await _importBatchImages([f], external: false);
     }
   }
 
@@ -10372,7 +10415,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
     final copy = await _copyForEdit(f.file.path);
     if (!mounted) return;
-    await _importReceiptPdfs([OpenedFile(path: copy, name: f.file.path.split('/').last)]);
+    await _importReceiptPdfs(
+        [OpenedFile(path: copy, name: f.file.path.split('/').last)],
+        external: false);
   }
 
   /// «افتح ملف للتعديل» (زرار الفولدر شمال «ملفاتي»): مختار النظام بيظهر كل تطبيقات
@@ -11523,7 +11568,7 @@ class _BatchScreenState extends State<BatchScreen> {
     _extStartWatch();
     unawaited(ExternalOrigin.load(true).then((o) {
       _ext = o;
-      if (mounted && img != null) _extBaselineIfNeeded();
+      if (mounted && img != null) unawaited(_extBaselineIfNeeded());
     }));
     _init();
   }
@@ -11534,31 +11579,51 @@ class _BatchScreenState extends State<BatchScreen> {
   bool _extLeaving = false;
   Timer? _extTimer;
 
-  String _extSnapshot() => ExternalSave.snapOf([if (img != null) img!, ...parts],
+  String _extSnapshotLegacy() => ExternalSave.snapOf([if (img != null) img!, ...parts],
       'noTag=$noTag pos=${pos == null ? '' : '${pos!.cx.toStringAsFixed(4)},${pos!.cy.toStringAsFixed(4)},${pos!.s.toStringAsFixed(4)}'}');
+
+  Future<String> _extSnapshot() => ExternalSave.snapOfAsync(
+      [?img, ...parts],
+      'noTag=$noTag pos=${pos == null ? '' : '${pos!.cx.toStringAsFixed(6)},${pos!.cy.toStringAsFixed(6)},${pos!.s.toStringAsFixed(6)}'} who=${widget.session.who}',
+      const [
+        'bi_count', 'bi_pi', 'bi_col', 'bi_total',
+        'bt_count', 'bt_pi', 'bt_col', 'bt_total', 'bandScale2'
+      ]);
 
   void _extStartWatch() {
     _extTimer?.cancel();
-    _extTimer = Timer.periodic(const Duration(milliseconds: 900), (_) => _extCheck());
+    _extTimer =
+        Timer.periodic(const Duration(milliseconds: 900), (_) => unawaited(_extCheck()));
   }
 
   /// أول ما الشاشة تجهز: لو ده أول فتح للملف، الحالة الحالية هي الأساس
   /// (مش تعديل). أي اختلاف بعد كده = تعديل يظهر له اختيار الحفظ.
-  void _extBaselineIfNeeded() {
+  Future<void> _extBaselineIfNeeded() async {
     final o = _ext;
     if (o == null) return;
-    if (o.snap.isEmpty) {
-      o.snap = _extSnapshot();
-      unawaited(_extPersist());
+    // أول فتح: الحالة الحالية هي الأساس. بصمة قديمة (قبل البصمة الشاملة)
+    // ومفيش تعديل عليها: بتترقّى للجديدة بهدوء عشان الشريط ميظهرش على
+    // الفاضي بعد التحديث، ولو عليها تعديل لسه متحفظش الشريط يفضل ظاهر
+    if (o.snap.isEmpty ||
+        (!o.snap.startsWith('v2:') && _extSnapshotLegacy() == o.snap)) {
+      o.snap = await _extSnapshot();
+      await _extPersist();
     }
-    _extCheck();
+    await _extCheck();
   }
 
-  void _extCheck() {
+  bool _extChecking = false;
+
+  Future<void> _extCheck() async {
     final o = _ext;
-    if (!mounted || o == null || o.snap.isEmpty) return;
-    final dirty = _extSnapshot() != o.snap;
-    if (dirty != _extDirty) setState(() => _extDirty = dirty);
+    if (!mounted || o == null || o.snap.isEmpty || _extChecking) return;
+    _extChecking = true;
+    try {
+      final dirty = await _extSnapshot() != o.snap;
+      if (mounted && dirty != _extDirty) setState(() => _extDirty = dirty);
+    } finally {
+      _extChecking = false;
+    }
   }
 
   Future<void> _extPersist() async {
@@ -11599,7 +11664,7 @@ class _BatchScreenState extends State<BatchScreen> {
           return await _extDoSave(false);
         }
         if (outcome != ExternalSameOutcome.saved) return false;
-        o.snap = _extSnapshot();
+        o.snap = await _extSnapshot();
         await _extPersist();
         if (mounted) {
           setState(() => _extDirty = false);
@@ -11621,7 +11686,7 @@ class _BatchScreenState extends State<BatchScreen> {
           uri: created.uri,
           name: created.name.isEmpty ? ExternalSave.suggestedName(o, out.ext) : created.name,
           mime: created.mime.isEmpty ? ExternalSave.mimeOfExt(out.ext) : created.mime,
-          snap: _extSnapshot());
+          snap: await _extSnapshot());
       await _extPersist();
       if (mounted) {
         setState(() => _extDirty = false);
@@ -11799,7 +11864,7 @@ class _BatchScreenState extends State<BatchScreen> {
         aspect = a;
         pos = p;
       });
-      _extBaselineIfNeeded();
+      unawaited(_extBaselineIfNeeded());
     } catch (e) {
       if (mounted) {
         snack(context, 'تعذر فتح الصورة: ${errText(e)}');
@@ -18590,7 +18655,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     _extStartWatch();
     unawaited(ExternalOrigin.load(false).then((o) {
       _ext = o;
-      if (mounted && loaded) _extBaselineIfNeeded();
+      if (mounted && loaded) unawaited(_extBaselineIfNeeded());
     }));
     _load();
   }
@@ -18602,30 +18667,46 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   bool _extLeaving = false;
   Timer? _extTimer;
 
-  String _extSnapshot() => ExternalSave.snapOf(imgs, 'noTags=${(noTags.toList()..sort()).join(',')}');
+  String _extSnapshotLegacy() =>
+      ExternalSave.snapOf(imgs, 'noTags=${(noTags.toList()..sort()).join(',')}');
+
+  Future<String> _extSnapshot() => ExternalSave.snapOfAsync(imgs,
+      'noTags=${(noTags.toList()..sort()).join(',')} filter=${filter.name} who=${widget.session.who}');
 
   void _extStartWatch() {
     _extTimer?.cancel();
-    _extTimer = Timer.periodic(const Duration(milliseconds: 900), (_) => _extCheck());
+    _extTimer =
+        Timer.periodic(const Duration(milliseconds: 900), (_) => unawaited(_extCheck()));
   }
 
   /// أول ما الشاشة تجهز: لو ده أول فتح للملف، الحالة الحالية هي الأساس
   /// (مش تعديل). أي اختلاف بعد كده = تعديل يظهر له اختيار الحفظ.
-  void _extBaselineIfNeeded() {
+  Future<void> _extBaselineIfNeeded() async {
     final o = _ext;
     if (o == null) return;
-    if (o.snap.isEmpty) {
-      o.snap = _extSnapshot();
-      unawaited(_extPersist());
+    // أول فتح: الحالة الحالية هي الأساس. بصمة قديمة (قبل البصمة الشاملة)
+    // ومفيش تعديل عليها: بتترقّى للجديدة بهدوء عشان الشريط ميظهرش على
+    // الفاضي بعد التحديث، ولو عليها تعديل لسه متحفظش الشريط يفضل ظاهر
+    if (o.snap.isEmpty ||
+        (!o.snap.startsWith('v2:') && _extSnapshotLegacy() == o.snap)) {
+      o.snap = await _extSnapshot();
+      await _extPersist();
     }
-    _extCheck();
+    await _extCheck();
   }
 
-  void _extCheck() {
+  bool _extChecking = false;
+
+  Future<void> _extCheck() async {
     final o = _ext;
-    if (!mounted || o == null || o.snap.isEmpty) return;
-    final dirty = _extSnapshot() != o.snap;
-    if (dirty != _extDirty) setState(() => _extDirty = dirty);
+    if (!mounted || o == null || o.snap.isEmpty || _extChecking) return;
+    _extChecking = true;
+    try {
+      final dirty = await _extSnapshot() != o.snap;
+      if (mounted && dirty != _extDirty) setState(() => _extDirty = dirty);
+    } finally {
+      _extChecking = false;
+    }
   }
 
   Future<void> _extPersist() async {
@@ -18666,7 +18747,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           return await _extDoSave(false);
         }
         if (outcome != ExternalSameOutcome.saved) return false;
-        o.snap = _extSnapshot();
+        o.snap = await _extSnapshot();
         await _extPersist();
         if (mounted) {
           setState(() => _extDirty = false);
@@ -18688,7 +18769,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           uri: created.uri,
           name: created.name.isEmpty ? ExternalSave.suggestedName(o, out.ext) : created.name,
           mime: created.mime.isEmpty ? ExternalSave.mimeOfExt(out.ext) : created.mime,
-          snap: _extSnapshot());
+          snap: await _extSnapshot());
       await _extPersist();
       if (mounted) {
         setState(() => _extDirty = false);
@@ -18789,7 +18870,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       filter = fl;
       loaded = true;
     });
-    _extBaselineIfNeeded();
+    unawaited(_extBaselineIfNeeded());
     final lost = await takeLostPick('receipts');
     if (lost != null && mounted) {
       await _saveAll([lost]);
@@ -19392,13 +19473,21 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       progress = '0/${imgs.length}';
     });
     var failed = 0;
+    var applied = 0;
+    var skipped = 0;
     try {
       for (var i = 0; i < imgs.length; i++) {
         final p = imgs[i];
         if (p == exceptPath) continue;
         if (mounted) setState(() => progress = '${i + 1}/${imgs.length}');
         try {
-          if (keepManual && await Store.enhanced(p)) continue;
+          // صفحات ملف اتفتح من بره متعلّمة «متحسّنة/زي ما هي» عشان ميتحطش
+          // عليها فلتر تلقائي، بس الفلتر اللي الموظف بيطبّقه بإيده على
+          // الكل لازم يتطبق عليها فعلاً، وإلا التعديل يضيع من غير ما يبان
+          if (keepManual && _ext == null && await Store.enhanced(p)) {
+            skipped++;
+            continue;
+          }
           final old = await Store.editOf(p);
           final ep = EditParams(
             quad: old?.quad,
@@ -19412,6 +19501,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             areas: old?.areas ?? const [],
           );
           final np = await renderEditedPage(p, 'r_', ep);
+          applied++;
           await Store.replaceInDraft(p, np);
           if (mounted) {
             setState(() {
@@ -19434,7 +19524,16 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       }
     }
     if (mounted) {
-      snack(context, failed == 0 ? 'اتطبق على كل الصفحات' : 'اتطبق، و$failed صفحة فشلت');
+      snack(
+          context,
+          applied == 0 && skipped > 0
+              ? 'الفلتر متطبقش على أي صفحة: الصفحات متحسّنة جاهزة واتسابت زي ما هي'
+              : failed > 0
+                  ? 'اتطبق على $applied صفحة، و$failed صفحة فشلت${skipped > 0 ? '، و$skipped صفحة متحسّنة اتسابت زي ما هي' : ''}'
+                  : skipped > 0
+                      ? 'اتطبق على $applied صفحة، و$skipped صفحة متحسّنة اتسابت زي ما هي'
+                      : 'اتطبق على كل الصفحات');
+      unawaited(_extCheck());
     }
   }
 
@@ -20288,7 +20387,8 @@ class ScanDoc {
         'u': updated,
         'k': kind,
         'pg': [for (final p in pages) p.toJson()],
-        if (extUri.isNotEmpty) 'ext': [extUri, extName, extMime, extSnap],
+        if (extUri.isNotEmpty || extName.isNotEmpty)
+          'ext': [extUri, extName, extMime, extSnap],
         if (pdfs.isNotEmpty) 'pdf': pdfs,
       };
 
@@ -20627,11 +20727,12 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
       }
       final d = ScanDoc.fresh();
       if (base.trim().isNotEmpty) d.name = base.trim();
-      if (pickedFile.uri.isNotEmpty) {
-        d.extUri = pickedFile.uri;
-        d.extName = pickedFile.name;
-        d.extMime = pickedFile.mime;
-      }
+      // ملف اتفتح من بره: أصله بيتسجل حتى لو عنوانه موصلش، عشان أي
+      // تعديل يظهر له حفظ على نفس الملف أو إنشاء ملف جديد
+      d.extUri = pickedFile.uri;
+      d.extName =
+          pickedFile.name.isEmpty ? picked.split('/').last : pickedFile.name;
+      d.extMime = pickedFile.mime;
       d.pages.addAll([for (final x in pages) ScanPage(x)]);
       await ScanDocs.put(d);
       if (!mounted) return;
@@ -21282,31 +21383,47 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
   bool _extLeaving = false;
   Timer? _extTimer;
 
-  String _extSnapshot() => ExternalSave.snapOf([for (final pg in pages) pg.path],
+  String _extSnapshotLegacy() => ExternalSave.snapOf([for (final pg in pages) pg.path],
       [for (final pg in pages) for (final m in pg.marks) '${m.png}:${m.cx}:${m.cy}:${m.w}'].join(','));
+
+  Future<String> _extSnapshot() => ExternalSave.snapOfAsync(
+      [for (final pg in pages) pg.path],
+      'name=${doc?.name ?? ''} card=${doc?.isCard ?? false} marks=${[for (final pg in pages) for (final m in pg.marks) '${m.png}:${m.cx.toStringAsFixed(6)}:${m.cy.toStringAsFixed(6)}:${m.w.toStringAsFixed(6)}'].join(',')}');
 
   void _extStartWatch() {
     _extTimer?.cancel();
-    _extTimer = Timer.periodic(const Duration(milliseconds: 900), (_) => _extCheck());
+    _extTimer =
+        Timer.periodic(const Duration(milliseconds: 900), (_) => unawaited(_extCheck()));
   }
 
   /// أول ما الشاشة تجهز: لو ده أول فتح للملف، الحالة الحالية هي الأساس
   /// (مش تعديل). أي اختلاف بعد كده = تعديل يظهر له اختيار الحفظ.
-  void _extBaselineIfNeeded() {
+  Future<void> _extBaselineIfNeeded() async {
     final o = _ext;
     if (o == null) return;
-    if (o.snap.isEmpty) {
-      o.snap = _extSnapshot();
-      unawaited(_extPersist());
+    // أول فتح: الحالة الحالية هي الأساس. بصمة قديمة (قبل البصمة الشاملة)
+    // ومفيش تعديل عليها: بتترقّى للجديدة بهدوء عشان الشريط ميظهرش على
+    // الفاضي بعد التحديث، ولو عليها تعديل لسه متحفظش الشريط يفضل ظاهر
+    if (o.snap.isEmpty ||
+        (!o.snap.startsWith('v2:') && _extSnapshotLegacy() == o.snap)) {
+      o.snap = await _extSnapshot();
+      await _extPersist();
     }
-    _extCheck();
+    await _extCheck();
   }
 
-  void _extCheck() {
+  bool _extChecking = false;
+
+  Future<void> _extCheck() async {
     final o = _ext;
-    if (!mounted || o == null || o.snap.isEmpty) return;
-    final dirty = _extSnapshot() != o.snap;
-    if (dirty != _extDirty) setState(() => _extDirty = dirty);
+    if (!mounted || o == null || o.snap.isEmpty || _extChecking) return;
+    _extChecking = true;
+    try {
+      final dirty = await _extSnapshot() != o.snap;
+      if (mounted && dirty != _extDirty) setState(() => _extDirty = dirty);
+    } finally {
+      _extChecking = false;
+    }
   }
 
   Future<void> _extPersist() async {
@@ -21361,7 +21478,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
           return await _extDoSave(false);
         }
         if (outcome != ExternalSameOutcome.saved) return false;
-        o.snap = _extSnapshot();
+        o.snap = await _extSnapshot();
         await _extPersist();
         if (mounted) {
           setState(() => _extDirty = false);
@@ -21383,7 +21500,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
           uri: created.uri,
           name: created.name.isEmpty ? ExternalSave.suggestedName(o, out.ext) : created.name,
           mime: created.mime.isEmpty ? ExternalSave.mimeOfExt(out.ext) : created.mime,
-          snap: _extSnapshot());
+          snap: await _extSnapshot());
       await _extPersist();
       if (mounted) {
         setState(() => _extDirty = false);
@@ -21462,10 +21579,10 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
       d.pages.removeWhere((e) => !File(e.path).existsSync());
       if (!mounted) return;
       setState(() => doc = d);
-      if (d.extUri.isNotEmpty) {
+      if (d.extUri.isNotEmpty || d.extName.isNotEmpty) {
         _ext = ExternalOrigin(
             uri: d.extUri, name: d.extName, mime: d.extMime, snap: d.extSnap);
-        _extBaselineIfNeeded();
+        unawaited(_extBaselineIfNeeded());
       }
       // صورة رجعت بعد ما أندرويد قفل التطبيق وهو في المعرض/الكاميرا
       final lost = await takeLostPick('scanner');
