@@ -9049,6 +9049,10 @@ class ExternalSaveError implements Exception {
   String toString() => message;
 }
 
+/// نتيجة الحفظ على نفس الملف: اتحفظ، أو المستخدم اختار ملف جديد،
+/// أو وقف من غير حفظ (إلغاء/ملف تاني/فشل) ومفيش حفظ صامت حصل.
+enum ExternalSameOutcome { saved, wantNew, aborted }
+
 /// حفظ تعديل ملف مفتوح من بره: على نفس الملف في مكانه، أو ملف جديد
 /// بمختار النظام. مفيش حفظ صامت في مكان تاني أبداً.
 class ExternalSave {
@@ -9144,16 +9148,121 @@ class ExternalSave {
     }
   }
 
-  /// كتابة ملف جاهز فوق عنوان بره. بيرجّع null على النجاح أو رسالة الخطأ.
-  static Future<String?> writeUri(String uri, String path) async {
+  /// كتابة ملف جاهز فوق عنوان بره. error فاضية = نجاح، وpermission يعني
+  /// الفشل سببه إذن الكتابة (العنوان جاي قراية بس من تطبيق تاني).
+  static Future<({String? error, bool permission})> writeUri(String uri, String path) async {
     try {
       final r = await OpenedFiles._ch
           .invokeMapMethod<String, Object?>('writeUri', {'uri': uri, 'path': path});
-      if (r?['ok'] == true) return null;
-      return (r?['error'] ?? 'تعذر الكتابة على الملف').toString();
+      if (r?['ok'] == true) return (error: null, permission: false);
+      return (
+        error: (r?['error'] ?? 'تعذر الكتابة على الملف').toString(),
+        permission: r?['code'] == 'permission'
+      );
     } catch (e, st) {
       AppLog.e('extSave.writeUri', e, st);
-      return errText(e);
+      return (error: errText(e), permission: false);
+    }
+  }
+
+  /// اختيار نفس الملف الأصلي مرة واحدة من مختار النظام
+  /// (ACTION_OPEN_DOCUMENT بإذن كتابة ثابت) لما العنوان اللي وصل من
+  /// تطبيق تاني (POS2/واتساب) يكون قراية بس. النيتف بيتأكد إن المختار
+  /// هو الأصلي نفسه (عنوان/مسار/اسم وحجم) قبل ما يرجّع status ok،
+  /// وdifferent يعني اختار ملف تاني، وcancelled يعني لغى،
+  /// وnotWritable يعني المكان المختار منه مدّاش إذن كتابة.
+  static Future<({String status, String uri, String name, String mime})> pickSameFile(
+      ExternalOrigin o) async {
+    var mime = o.mime;
+    if (!mime.contains('/') || mime.endsWith('/*')) {
+      final ext = extOf(o.name, '', '');
+      mime = ext.isEmpty ? '' : mimeOfExt(ext);
+    }
+    final r = await OpenedFiles._ch.invokeMapMethod<String, Object?>(
+        'pickSameFile', {'uri': o.uri, 'name': o.name, 'mime': mime});
+    String g(String k) => (r?[k] ?? '').toString();
+    return (
+      status: g('status').isEmpty ? 'cancelled' : g('status'),
+      uri: g('uri'),
+      name: g('name'),
+      mime: g('mime')
+    );
+  }
+
+  /// حفظ على نفس الملف: لو إذن الكتابة موجود نكتب على طول، ولو العنوان
+  /// قراية بس نطلب اختيار نفس الملف مرة واحدة من مختار النظام بإذن
+  /// كتابة ثابت، وبعدها نكتب فوقه في مكانه ونحدّث عنوان الأصل
+  /// ([persistOrigin]) عشان الحفظ الجاي يبقى مباشر. اختيار ملف تاني
+  /// أو الإلغاء = رسالة واضحة ومفيش أي حفظ، لا على الأصلي ولا غيره.
+  static Future<ExternalSameOutcome> saveSameInteractive(
+      BuildContext context, ExternalOrigin o, String tmpPath,
+      {required Future<void> Function() persistOrigin}) async {
+    if (await canWrite(o.uri)) {
+      final w = await writeUri(o.uri, tmpPath);
+      if (w.error == null) return ExternalSameOutcome.saved;
+      if (!w.permission) {
+        if (!context.mounted) return ExternalSameOutcome.aborted;
+        final wantNew = await askExternalNewInstead(
+            context,
+            'تعذر الحفظ على نفس الملف',
+            'حاولنا نكتب فوق «${o.name}» في مكانه ومعرفناش: ${w.error}\nمفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
+        return wantNew ? ExternalSameOutcome.wantNew : ExternalSameOutcome.aborted;
+      }
+      // الفشل إذن كتابة: نكمل لاختيار نفس الملف مرة واحدة
+    }
+    var title = 'محتاجين إذن كتابة على نفس الملف';
+    var body =
+        '«${o.name}» اتفتح من تطبيق تاني بإذن قراية بس، فمش هنقدر نكتب فوقه على طول.\nاختار نفس الملف «${o.name}» مرة واحدة من مختار النظام عشان يدّينا إذن كتابة ثابت، وبعدها هنحفظ فوقه في مكانه، والحفظ الجاي هيبقى مباشر من غير اختيار تاني.';
+    while (true) {
+      if (!context.mounted) return ExternalSameOutcome.aborted;
+      final choice = await askExternalPickSame(context, title, body);
+      if (choice == 'new') return ExternalSameOutcome.wantNew;
+      if (choice != 'pick') {
+        if (context.mounted) snack(context, 'مفيش حاجة اتحفظت على «${o.name}»');
+        return ExternalSameOutcome.aborted;
+      }
+      ({String status, String uri, String name, String mime}) picked;
+      try {
+        picked = await pickSameFile(o);
+      } catch (e, st) {
+        AppLog.e('extSave.pickSame', e, st);
+        if (context.mounted) {
+          snack(context, 'تعذر فتح مختار النظام: ${errText(e)} (مفيش حاجة اتحفظت)');
+        }
+        return ExternalSameOutcome.aborted;
+      }
+      if (picked.status == 'cancelled') {
+        title = 'لغيت اختيار نفس الملف';
+        body =
+            'مفيش حاجة اتحفظت على «${o.name}» ولا في مكان تاني. لو عايز تحفظ فوقه في مكانه اختار نفس الملف من مختار النظام، أو اعمل ملف جديد بالتعديل.';
+        continue;
+      }
+      if (picked.status == 'different') {
+        title = 'ده مش نفس الملف الأصلي';
+        body =
+            'الملف اللي اخترته${picked.name.isEmpty ? '' : ' «${picked.name}»'} مش مطابق للأصلي «${o.name}» (الاسم أو الحجم مختلف)، فمحفظناش عليه ولا على الأصلي. اختار نفس الملف «${o.name}» بالظبط، أو اعمل ملف جديد بالتعديل.';
+        continue;
+      }
+      if (picked.status != 'ok' || picked.uri.isEmpty) {
+        title = 'الملف ده لسه مش قابل للكتابة';
+        body =
+            'اخترت «${o.name}» بس المكان اللي اخترته منه مدّاش إذن كتابة، فمفيش حاجة اتحفظت. جرّب تختار نفس الملف من «الملفات» أو من مكانه الأصلي، أو اعمل ملف جديد بالتعديل.';
+        continue;
+      }
+      // نفس الملف وبإذن كتابة ثابت: نحدّث عنوان الأصل ونحفظه قبل الكتابة،
+      // عشان الحفظ الجاي يبقى مباشر حتى لو الكتابة دي فشلت لسبب تاني
+      o.uri = picked.uri;
+      if (picked.name.isNotEmpty) o.name = picked.name;
+      if (picked.mime.isNotEmpty) o.mime = picked.mime;
+      await persistOrigin();
+      final w = await writeUri(o.uri, tmpPath);
+      if (w.error == null) return ExternalSameOutcome.saved;
+      if (!context.mounted) return ExternalSameOutcome.aborted;
+      final wantNew = await askExternalNewInstead(
+          context,
+          'تعذر الحفظ على نفس الملف',
+          'اخترت نفس الملف «${o.name}» وخدنا إذن الكتابة، بس الكتابة فوقه فشلت: ${w.error}\nمفيش حاجة اتحفظت في مكان تاني، والحفظ الجاي على نفس الملف هيبقى مباشر. تقدر تعمل ملف جديد بالتعديل دلوقتي.');
+      return wantNew ? ExternalSameOutcome.wantNew : ExternalSameOutcome.aborted;
     }
   }
 
@@ -9279,6 +9388,47 @@ Future<bool> askExternalNewInstead(BuildContext context, String title, String bo
     ),
   );
   return r == true;
+}
+
+/// العنوان اللي وصل قراية بس: شرح واختيار نفس الملف مرة واحدة من مختار
+/// النظام عشان إذن كتابة ثابت، أو ملف جديد، أو إلغاء من غير أي حفظ.
+/// بيرجّع 'pick' أو 'new' أو null (إلغاء).
+Future<String?> askExternalPickSame(BuildContext context, String title, String body) {
+  return showDialog<String>(
+    context: context,
+    builder: (c) => Directionality(
+      textDirection: TextDirection.rtl,
+      child: AlertDialog(
+        title: Text(title),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(body),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => Navigator.pop(c, 'pick'),
+              icon: const Icon(Icons.folder_open_rounded, size: 18),
+              label: const Text('اختيار نفس الملف'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () => Navigator.pop(c, 'new'),
+              icon: const Icon(Icons.note_add_rounded, size: 18),
+              label: const Text('إنشاء ملف جديد'),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(onPressed: () => Navigator.pop(c), child: const Text('إلغاء')),
+          ),
+        ]),
+      ),
+    ),
+  );
 }
 
 class MainScreen extends StatefulWidget {
@@ -10704,31 +10854,16 @@ class _BatchScreenState extends State<BatchScreen> {
       await tmp.writeAsBytes(out.bytes, flush: true);
       if (!mounted) return false;
       if (same) {
-        if (!await ExternalSave.canWrite(o.uri)) {
-          if (!mounted) return false;
-          final wantNew = await askExternalNewInstead(
-              context,
-              'الملف الأصلي مش قابل للكتابة',
-              '«${o.name}» اتفتح من مكان مدّاش إذن تعديل على الأصل (زي واتساب)، فمش هنقدر نحفظ عليه في مكانه. مفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
-          if (wantNew && mounted) {
-            setState(() => _extBusy = false);
-            return await _extDoSave(false);
-          }
-          return false;
+        // إذن الكتابة موجود: كتابة مباشرة. العنوان قراية بس (اتفتح من
+        // تطبيق تاني): اختيار نفس الملف مرة واحدة من مختار النظام
+        // بإذن كتابة ثابت، وبعدها الكتابة فوقه والحفظ الجاي مباشر
+        final outcome = await ExternalSave.saveSameInteractive(context, o, tmp.path,
+            persistOrigin: _extPersist);
+        if (outcome == ExternalSameOutcome.wantNew && mounted) {
+          setState(() => _extBusy = false);
+          return await _extDoSave(false);
         }
-        final err = await ExternalSave.writeUri(o.uri, tmp.path);
-        if (err != null) {
-          if (!mounted) return false;
-          final wantNew = await askExternalNewInstead(
-              context,
-              'تعذر الحفظ على نفس الملف',
-              'حاولنا نكتب فوق «${o.name}» في مكانه ومعرفناش: $err\nمفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
-          if (wantNew && mounted) {
-            setState(() => _extBusy = false);
-            return await _extDoSave(false);
-          }
-          return false;
-        }
+        if (outcome != ExternalSameOutcome.saved) return false;
         o.snap = _extSnapshot();
         await _extPersist();
         if (mounted) {
@@ -10740,10 +10875,10 @@ class _BatchScreenState extends State<BatchScreen> {
       final created = await ExternalSave.createFile(
           ExternalSave.suggestedName(o, out.ext), ExternalSave.mimeOfExt(out.ext));
       if (created == null || created.uri.isEmpty) return false; // لغى: مفيش حفظ صامت
-      final err = await ExternalSave.writeUri(created.uri, tmp.path);
-      if (err != null) {
+      final w = await ExternalSave.writeUri(created.uri, tmp.path);
+      if (w.error != null) {
         if (mounted) {
-          snack(context, 'تعذر إنشاء الملف الجديد: $err (مفيش حاجة اتحفظت في مكان تاني)');
+          snack(context, 'تعذر إنشاء الملف الجديد: ${w.error} (مفيش حاجة اتحفظت في مكان تاني)');
         }
         return false;
       }
@@ -17753,31 +17888,16 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       await tmp.writeAsBytes(out.bytes, flush: true);
       if (!mounted) return false;
       if (same) {
-        if (!await ExternalSave.canWrite(o.uri)) {
-          if (!mounted) return false;
-          final wantNew = await askExternalNewInstead(
-              context,
-              'الملف الأصلي مش قابل للكتابة',
-              '«${o.name}» اتفتح من مكان مدّاش إذن تعديل على الأصل (زي واتساب)، فمش هنقدر نحفظ عليه في مكانه. مفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
-          if (wantNew && mounted) {
-            setState(() => _extBusy = false);
-            return await _extDoSave(false);
-          }
-          return false;
+        // إذن الكتابة موجود: كتابة مباشرة. العنوان قراية بس (اتفتح من
+        // تطبيق تاني): اختيار نفس الملف مرة واحدة من مختار النظام
+        // بإذن كتابة ثابت، وبعدها الكتابة فوقه والحفظ الجاي مباشر
+        final outcome = await ExternalSave.saveSameInteractive(context, o, tmp.path,
+            persistOrigin: _extPersist);
+        if (outcome == ExternalSameOutcome.wantNew && mounted) {
+          setState(() => _extBusy = false);
+          return await _extDoSave(false);
         }
-        final err = await ExternalSave.writeUri(o.uri, tmp.path);
-        if (err != null) {
-          if (!mounted) return false;
-          final wantNew = await askExternalNewInstead(
-              context,
-              'تعذر الحفظ على نفس الملف',
-              'حاولنا نكتب فوق «${o.name}» في مكانه ومعرفناش: $err\nمفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
-          if (wantNew && mounted) {
-            setState(() => _extBusy = false);
-            return await _extDoSave(false);
-          }
-          return false;
-        }
+        if (outcome != ExternalSameOutcome.saved) return false;
         o.snap = _extSnapshot();
         await _extPersist();
         if (mounted) {
@@ -17789,10 +17909,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       final created = await ExternalSave.createFile(
           ExternalSave.suggestedName(o, out.ext), ExternalSave.mimeOfExt(out.ext));
       if (created == null || created.uri.isEmpty) return false; // لغى: مفيش حفظ صامت
-      final err = await ExternalSave.writeUri(created.uri, tmp.path);
-      if (err != null) {
+      final w = await ExternalSave.writeUri(created.uri, tmp.path);
+      if (w.error != null) {
         if (mounted) {
-          snack(context, 'تعذر إنشاء الملف الجديد: $err (مفيش حاجة اتحفظت في مكان تاني)');
+          snack(context, 'تعذر إنشاء الملف الجديد: ${w.error} (مفيش حاجة اتحفظت في مكان تاني)');
         }
         return false;
       }
@@ -20427,31 +20547,16 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
       await tmp.writeAsBytes(out.bytes, flush: true);
       if (!mounted) return false;
       if (same) {
-        if (!await ExternalSave.canWrite(o.uri)) {
-          if (!mounted) return false;
-          final wantNew = await askExternalNewInstead(
-              context,
-              'الملف الأصلي مش قابل للكتابة',
-              '«${o.name}» اتفتح من مكان مدّاش إذن تعديل على الأصل (زي واتساب)، فمش هنقدر نحفظ عليه في مكانه. مفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
-          if (wantNew && mounted) {
-            setState(() => _extBusy = false);
-            return await _extDoSave(false);
-          }
-          return false;
+        // إذن الكتابة موجود: كتابة مباشرة. العنوان قراية بس (اتفتح من
+        // تطبيق تاني): اختيار نفس الملف مرة واحدة من مختار النظام
+        // بإذن كتابة ثابت، وبعدها الكتابة فوقه والحفظ الجاي مباشر
+        final outcome = await ExternalSave.saveSameInteractive(context, o, tmp.path,
+            persistOrigin: _extPersist);
+        if (outcome == ExternalSameOutcome.wantNew && mounted) {
+          setState(() => _extBusy = false);
+          return await _extDoSave(false);
         }
-        final err = await ExternalSave.writeUri(o.uri, tmp.path);
-        if (err != null) {
-          if (!mounted) return false;
-          final wantNew = await askExternalNewInstead(
-              context,
-              'تعذر الحفظ على نفس الملف',
-              'حاولنا نكتب فوق «${o.name}» في مكانه ومعرفناش: $err\nمفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
-          if (wantNew && mounted) {
-            setState(() => _extBusy = false);
-            return await _extDoSave(false);
-          }
-          return false;
-        }
+        if (outcome != ExternalSameOutcome.saved) return false;
         o.snap = _extSnapshot();
         await _extPersist();
         if (mounted) {
@@ -20463,10 +20568,10 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
       final created = await ExternalSave.createFile(
           ExternalSave.suggestedName(o, out.ext), ExternalSave.mimeOfExt(out.ext));
       if (created == null || created.uri.isEmpty) return false; // لغى: مفيش حفظ صامت
-      final err = await ExternalSave.writeUri(created.uri, tmp.path);
-      if (err != null) {
+      final w = await ExternalSave.writeUri(created.uri, tmp.path);
+      if (w.error != null) {
         if (mounted) {
-          snack(context, 'تعذر إنشاء الملف الجديد: $err (مفيش حاجة اتحفظت في مكان تاني)');
+          snack(context, 'تعذر إنشاء الملف الجديد: ${w.error} (مفيش حاجة اتحفظت في مكان تاني)');
         }
         return false;
       }
