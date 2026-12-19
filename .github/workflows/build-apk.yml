@@ -135,6 +135,9 @@ jobs:
               # التحديث من جوه التطبيق: نت + إذن فتح شاشة تثبيت الـ APK
               '    <uses-permission android:name="android.permission.INTERNET"/>\n'
               '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n'
+              '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n'
+              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n'
+              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n'
               '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
               '    '
           )
@@ -349,38 +352,59 @@ jobs:
                                       i.type = "*/*"
                                       i.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "application/pdf"))
                                   }
-                                  // نفتح المختار على فولدر الملف الأصلي على طول
-                                  try {
-                                      val orig = pickSameOrigUri
-                                      val init = if (orig != null) initialUriFor(orig, pickSameOrigName) else null
-                                      if (init != null) {
-                                          i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, init)
-                                      }
-                                  } catch (e: Exception) {
-                                  }
                                   i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
                                       Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                                       Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                                  try {
-                                      startActivityForResult(i, 4103)
-                                  } catch (e: Exception) {
-                                      pickSameResult = null
-                                      pickSameOrigUri = null
-                                      result.error("no_picker", e.message, null)
-                                  }
+                                  // نفتح المختار على فولدر الملف الأصلي على طول،
+                                  // وحساب المكان (بحث تخزين) بره واجهة المستخدم
+                                  val orig0 = pickSameOrigUri
+                                  val origName0 = pickSameOrigName
+                                  Thread {
+                                      try {
+                                          val init = if (orig0 != null)
+                                              initialUriFor(orig0, origName0) else null
+                                          if (init != null) {
+                                              i.putExtra(android.provider.DocumentsContract
+                                                  .EXTRA_INITIAL_URI, init)
+                                          }
+                                      } catch (e: Exception) {
+                                      }
+                                      runOnUiThread {
+                                          try {
+                                              startActivityForResult(i, 4103)
+                                          } catch (e: Exception) {
+                                              pickSameResult = null
+                                              pickSameOrigUri = null
+                                              result.error("no_picker", e.message, null)
+                                          }
+                                      }
+                                  }.start()
                               }
+                          }
+
+                          "allFilesAccess" -> {
+                              result.success(allFilesGranted())
+                          }
+                          "requestAllFiles" -> {
+                              result.success(requestAllFilesAccess())
                           }
                           "canWrite" -> {
                               val uri = Uri.parse((call.arguments as? Map<*, *>)?.get("uri") as? String ?: "")
-                              result.success(canWriteUri(uri) || directPathFile(uri)?.canWrite() == true)
+                              val nm = (call.arguments as? Map<*, *>)?.get("name") as? String ?: ""
+                              Thread {
+                                  val ok = canWriteUri(uri) ||
+                                      directPathFile(uri, nm)?.canWrite() == true
+                                  runOnUiThread { result.success(ok) }
+                              }.start()
                           }
                           "writeUri" -> {
                               val args = call.arguments as? Map<*, *>
                               val uri = Uri.parse((args?.get("uri") as? String) ?: "")
                               val path = (args?.get("path") as? String) ?: ""
+                              val wname = (args?.get("name") as? String) ?: ""
                               Thread {
                                   val r = try {
-                                      if (!canWriteUri(uri) && writeDirectPath(uri, path)) {
+                                      if (!canWriteUri(uri) && writeDirectPath(uri, path, wname)) {
                                           mapOf<String, Any?>("ok" to true)
                                       } else {
                                       val outs = contentResolver.openOutputStream(uri, "wt")
@@ -1113,8 +1137,116 @@ jobs:
               private fun mediaPathOf(uri: Uri): String? =
                   resolveMediaCandidates(uri, mediaCandidatesOf(uri))
 
-              private fun directPathFile(uri: Uri): java.io.File? {
-                  val p = realPathOf(uri) ?: mediaPathOf(uri) ?: return null
+
+              // إذن الوصول لكل الملفات: من غيره بحث مكتبة الوسائط عن ملف جاي من
+              // تطبيق تاني بيرجع فاضي (النظام بيوري التطبيق ملفاته بس)، فمكان
+              // الأصلي ما بيتعرفش والمختار بيفتح «الأحدث» والملف مش بينهم.
+              // بالإذن ده مرة واحدة بنلاقي الملف باسمه وحجمه ونكتب فوقه مباشر.
+              private fun allFilesGranted(): Boolean {
+                  return try {
+                      if (android.os.Build.VERSION.SDK_INT >= 30)
+                          android.os.Environment.isExternalStorageManager()
+                      else if (android.os.Build.VERSION.SDK_INT >= 23)
+                          checkSelfPermission(
+                              android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                              android.content.pm.PackageManager.PERMISSION_GRANTED
+                      else true
+                  } catch (e: Exception) {
+                      false
+                  }
+              }
+
+              private fun requestAllFilesAccess(): Boolean {
+                  try {
+                      if (android.os.Build.VERSION.SDK_INT >= 30) {
+                          val i = Intent(
+                              android.provider.Settings
+                                  .ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                              Uri.parse("package:" + packageName))
+                          startActivity(i)
+                          return true
+                      }
+                      if (android.os.Build.VERSION.SDK_INT >= 23) {
+                          requestPermissions(arrayOf(
+                              android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                              android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 4109)
+                          return true
+                      }
+                  } catch (e: Exception) {
+                      try {
+                          startActivity(Intent(android.provider.Settings
+                              .ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                          return true
+                      } catch (e2: Exception) {
+                      }
+                  }
+                  return false
+              }
+
+              private val foundPathCache = mutableMapOf<String, String>()
+
+              // بحث في التخزين نفسه بالاسم (بعد التطبيع) والحجم، لما العنوان
+              // جاي من تطبيق تاني ومفيهوش مسار ومكتبة الوسائط مش شايفاه.
+              // نسخة واحدة بس أو محسومة بوقت التعديل، غير كده null.
+              private fun findFileOnStorage(uri: Uri, nameFallback: String = ""): String? {
+                  if (!allFilesGranted()) return null
+                  val (metaName, size) = docMeta(uri)
+                  val wanted = listOf(metaName, nameFallback)
+                      .filter { it.isNotEmpty() }.map { normName(it) }.toSet()
+                  if (wanted.isEmpty()) return null
+                  val key = uri.toString() + "|" + wanted.joinToString(",") + "|" + size
+                  foundPathCache[key]?.let { if (java.io.File(it).isFile) return it }
+                  val matches = mutableListOf<java.io.File>()
+                  val queue = java.util.ArrayDeque<Pair<java.io.File, Int>>()
+                  queue.add(Pair(java.io.File("/storage/emulated/0"), 0))
+                  var visited = 0
+                  while (!queue.isEmpty() && visited < 40000) {
+                      val (dir, depth) = queue.poll()
+                      val kids = try { dir.listFiles() } catch (e: Exception) { null }
+                          ?: continue
+                      val sorted = kids.sortedWith(compareBy(
+                          { f: java.io.File ->
+                              val n = f.name.lowercase(java.util.Locale.ROOT)
+                              when {
+                                  n == "android" -> 2
+                                  n.startsWith(".") -> 1
+                                  else -> 0
+                              }
+                          }, { f: java.io.File -> f.name }))
+                      for (f in sorted) {
+                          visited++
+                          if (visited >= 40000) break
+                          if (f.isDirectory) {
+                              val n = f.name.lowercase(java.util.Locale.ROOT)
+                              if (depth < 7 && n != ".thumbnails" && n != "cache" &&
+                                  n != ".trash" && n != "obb")
+                                  queue.add(Pair(f, depth + 1))
+                          } else if (f.isFile && normName(f.name) in wanted &&
+                              (size <= 0 || f.length() == size)) {
+                              matches.add(f)
+                              if (matches.size > 8) break
+                          }
+                      }
+                      if (matches.size > 8) break
+                  }
+                  val hit: java.io.File? = when {
+                      matches.size == 1 -> matches[0]
+                      matches.size > 1 -> {
+                          val mod = origModifiedSec(uri)
+                          val near = if (mod > 0) matches.filter {
+                              kotlin.math.abs(it.lastModified() / 1000 - mod) <= 2
+                          } else emptyList()
+                          if (near.size == 1) near[0] else null
+                      }
+                      else -> null
+                  }
+                  if (hit != null) foundPathCache[key] = hit.absolutePath
+                  return hit?.absolutePath
+              }
+
+              private fun directPathFile(uri: Uri, nameFallback: String = ""): java.io.File? {
+                  val p = realPathOf(uri) ?: mediaPathOf(uri)
+                      ?: findFileOnStorage(uri, nameFallback) ?: return null
                   val f = java.io.File(p)
                   return if (f.isFile) f else null
               }
@@ -1193,6 +1325,11 @@ jobs:
                           if (parents.size == 1)
                               extFolderUri(parents.values.first())?.let { return it }
                       }
+                      val found = findFileOnStorage(orig, nameFallback)
+                      if (found != null) {
+                          val parent = java.io.File(found).parent
+                          if (parent != null) extFolderUri(parent)?.let { return it }
+                      }
                       val hint = bestInferredPath(orig, false)
                       if (hint != null) {
                           val parent = java.io.File(hint).parent
@@ -1209,8 +1346,9 @@ jobs:
 
               // كتابة مباشرة على المسار الحقيقي لو النظام سامح (من غير مختار):
               // true = اتكتب فوق نفس الملف في مكانه.
-              private fun writeDirectPath(uri: Uri, path: String): Boolean {
-                  val f = directPathFile(uri) ?: return false
+              private fun writeDirectPath(uri: Uri, path: String,
+                                          nameFallback: String = ""): Boolean {
+                  val f = directPathFile(uri, nameFallback) ?: return false
                   return try {
                       java.io.FileOutputStream(f).use { o ->
                           java.io.File(path).inputStream().use { ins -> ins.copyTo(o) }
