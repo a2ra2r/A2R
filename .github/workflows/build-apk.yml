@@ -1228,9 +1228,9 @@ jobs:
                   t = t.replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
                       .replace('ٱ', 'ا').replace('ؤ', 'و').replace('ئ', 'ي')
                       .replace('ى', 'ي').replace('ة', 'ه')
-                  t = t.replace(Regex("[\u064B-\u0652\u0670\u0640]"), "")
+                  t = t.replace(Regex("[\\u064B-\\u0652\\u0670\\u0640]"), "")
                   return t.trim().lowercase(java.util.Locale.ROOT)
-                      .replace(Regex("\\s+"), " ")
+                      .replace(Regex("\\\\s+"), " ")
               }
 
               // هل الملف المختار هو نفسه الأصلي؟ عنوان أو معرّف مستند أو مسار
