@@ -6600,24 +6600,29 @@ class _ZoomChildState extends State<_ZoomChild> {
 
   @override
   Widget build(BuildContext context) {
-    final w = MediaQuery.of(context).size.width;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onDoubleTapDown: (d) => _tap = d.localPosition,
-      onDoubleTap: _toggle,
-      child: InteractiveViewer(
-        transformationController: _tc,
-        constrained: false,
-        minScale: 1,
-        maxScale: 6,
-        panEnabled: _zoomed,
-        onInteractionUpdate: (_) {
-          final z = _tc.value.getMaxScaleOnAxis() > 1.05;
-          if (z != _zoomed) setState(() => _zoomed = z);
-        },
-        child: SizedBox(width: w, child: widget.child),
-      ),
-    );
+    return LayoutBuilder(builder: (context, cons) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onDoubleTapDown: (d) => _tap = d.localPosition,
+        onDoubleTap: _toggle,
+        child: InteractiveViewer(
+          transformationController: _tc,
+          minScale: 1,
+          maxScale: 6,
+          panEnabled: _zoomed,
+          onInteractionUpdate: (_) {
+            final z = _tc.value.getMaxScaleOnAxis() > 1.05;
+            if (z != _zoomed) setState(() => _zoomed = z);
+          },
+          // الصفحة كلها باينة من غير قص: تتظبط على عرض الشاشة وطولها
+          child: SizedBox(
+            width: cons.maxWidth,
+            height: cons.maxHeight,
+            child: FittedBox(fit: BoxFit.contain, child: widget.child),
+          ),
+        ),
+      );
+    });
   }
 }
 
