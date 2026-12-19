@@ -349,11 +349,12 @@ jobs:
                                       i.type = "*/*"
                                       i.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "application/pdf"))
                                   }
-                                  // نفتح المختار عند نفس الملف لو عنوانه عنوان مستند نظام
+                                  // نفتح المختار على فولدر الملف الأصلي على طول
                                   try {
                                       val orig = pickSameOrigUri
-                                      if (orig != null && android.provider.DocumentsContract.isDocumentUri(this@MainActivity, orig)) {
-                                          i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, orig)
+                                      val init = if (orig != null) initialUriFor(orig) else null
+                                      if (init != null) {
+                                          i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, init)
                                       }
                                   } catch (e: Exception) {
                                   }
@@ -371,7 +372,7 @@ jobs:
                           }
                           "canWrite" -> {
                               val uri = Uri.parse((call.arguments as? Map<*, *>)?.get("uri") as? String ?: "")
-                              result.success(canWriteUri(uri))
+                              result.success(canWriteUri(uri) || directPathFile(uri)?.canWrite() == true)
                           }
                           "writeUri" -> {
                               val args = call.arguments as? Map<*, *>
@@ -379,6 +380,9 @@ jobs:
                               val path = (args?.get("path") as? String) ?: ""
                               Thread {
                                   val r = try {
+                                      if (!canWriteUri(uri) && writeDirectPath(uri, path)) {
+                                          mapOf<String, Any?>("ok" to true)
+                                      } else {
                                       val outs = contentResolver.openOutputStream(uri, "wt")
                                           ?: throw Exception("تعذر فتح الملف الأصلي للكتابة")
                                       outs.use { o ->
@@ -386,6 +390,7 @@ jobs:
                                           o.flush()
                                       }
                                       mapOf<String, Any?>("ok" to true)
+                                      }
                                   } catch (e: SecurityException) {
                                       mapOf<String, Any?>("ok" to false, "code" to "permission",
                                           "error" to (e.message ?: "مفيش إذن كتابة على الملف"))
@@ -768,6 +773,75 @@ jobs:
                   } catch (e: Exception) {
                   }
                   return null
+              }
+
+
+              // المسار الحقيقي من مكتبة الوسائط بالاسم والحجم (لو العنوان جاي من
+              // تطبيق تاني ومفيهوش مسار): بيفتح باب الكتابة المباشرة ومكان الملف.
+              private fun mediaPathOf(uri: Uri): String? {
+                  val (name, size) = docMeta(uri)
+                  if (name.isEmpty()) return null
+                  return try {
+                      val sel = if (size > 0) "_display_name=? AND _size=?" else "_display_name=?"
+                      val args = if (size > 0) arrayOf(name, size.toString()) else arrayOf(name)
+                      contentResolver.query(
+                          android.provider.MediaStore.Files.getContentUri("external"),
+                          arrayOf("_data"), sel, args, null)?.use { c ->
+                          if (c.moveToFirst() && !c.isNull(0)) {
+                              val p = c.getString(0)
+                              if (!p.isNullOrEmpty() && java.io.File(p).isFile) return p
+                          }
+                      }
+                      null
+                  } catch (e: Exception) { null }
+              }
+
+              private fun directPathFile(uri: Uri): java.io.File? {
+                  val p = realPathOf(uri) ?: mediaPathOf(uri) ?: return null
+                  val f = java.io.File(p)
+                  return if (f.isFile) f else null
+              }
+
+              // مكان الملف الأصلي كعنوان مستند فولدر، عشان مختار النظام يفتح
+              // على الفولدر اللي فيه الملف على طول بدل ما المستخدم يدوّر عليه.
+              // عنوان المستند نفسه (الملف) بعض الأجهزة بتتجاهله، فبنبعت الفولدر.
+              private fun initialUriFor(orig: Uri): Uri? {
+                  try {
+                      val docId = documentIdOf(orig)
+                      if (docId != null && orig.authority != null) {
+                          val parent = if (docId.contains('/'))
+                              docId.substringBeforeLast('/') else docId.substringBefore(':') + ":"
+                          return android.provider.DocumentsContract.buildDocumentUri(orig.authority, parent)
+                      }
+                      val path = realPathOf(orig) ?: mediaPathOf(orig) ?: return null
+                      val parentPath = java.io.File(path).parent ?: return null
+                      val ext = "com.android.externalstorage.documents"
+                      if (parentPath == "/storage/emulated/0")
+                          return android.provider.DocumentsContract.buildDocumentUri(ext, "primary:")
+                      if (parentPath.startsWith("/storage/emulated/0/"))
+                          return android.provider.DocumentsContract.buildDocumentUri(
+                              ext, "primary:" + parentPath.removePrefix("/storage/emulated/0/"))
+                      val m = Regex("^/storage/([0-9A-Fa-f]{4}-[0-9A-Fa-f]{4})(/.*)?$").find(parentPath)
+                      if (m != null) {
+                          val rel = (m.groupValues[2]).removePrefix("/")
+                          return android.provider.DocumentsContract.buildDocumentUri(
+                              ext, m.groupValues[1] + ":" + rel)
+                      }
+                  } catch (e: Exception) { }
+                  return null
+              }
+
+              // كتابة مباشرة على المسار الحقيقي لو النظام سامح (من غير مختار):
+              // true = اتكتب فوق نفس الملف في مكانه.
+              private fun writeDirectPath(uri: Uri, path: String): Boolean {
+                  val f = directPathFile(uri) ?: return false
+                  return try {
+                      java.io.FileOutputStream(f).use { o ->
+                          java.io.File(path).inputStream().use { ins -> ins.copyTo(o) }
+                          o.flush()
+                      }
+                      true
+                  } catch (e: Exception) { false }
               }
 
               // هل الملف المختار هو نفسه الأصلي؟ عنوان أو معرّف مستند أو مسار
