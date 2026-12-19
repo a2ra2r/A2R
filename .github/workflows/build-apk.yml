@@ -352,7 +352,7 @@ jobs:
                                   // نفتح المختار على فولدر الملف الأصلي على طول
                                   try {
                                       val orig = pickSameOrigUri
-                                      val init = if (orig != null) initialUriFor(orig) else null
+                                      val init = if (orig != null) initialUriFor(orig, pickSameOrigName) else null
                                       if (init != null) {
                                           i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, init)
                                       }
@@ -745,29 +745,107 @@ jobs:
                   return try {
                       android.provider.DocumentsContract.getDocumentId(uri)
                   } catch (e: Exception) {
+                      try {
+                          if (android.provider.DocumentsContract.isTreeUri(uri))
+                              android.provider.DocumentsContract.getTreeDocumentId(uri) else null
+                      } catch (e2: Exception) {
+                          null
+                      }
+                  }
+              }
+
+              // معرّف كارت/وحدة تخزين خارجية زي 1234-5678
+              private fun isVolumeId(s: String): Boolean {
+                  if (s.length < 9 || !s.contains('-')) return false
+                  return s.all {
+                      it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == '-'
+                  }
+              }
+
+              private fun normalizeStoragePath(path: String): String {
+                  var p = path.trim()
+                  while (p.length > 1 && p.endsWith("/")) p = p.dropLast(1)
+                  val aliases = listOf(
+                      "/sdcard" to "/storage/emulated/0",
+                      "/mnt/sdcard" to "/storage/emulated/0",
+                      "/storage/self/primary" to "/storage/emulated/0")
+                  for ((from, to) in aliases) {
+                      if (p == from) return to
+                      if (p.startsWith(from + "/")) return to + p.removePrefix(from)
+                  }
+                  return p
+              }
+
+              // فولدر حقيقي على التخزين -> عنوان مستند فولدر externalstorage صحيح
+              // (ده الشكل الوحيد اللي بنبعته لـ EXTRA_INITIAL_URI). أي فولدر بره
+              // التخزين العام/الكارت (خاص بتطبيق مثلا) بيرجع null بدل عنوان غلط.
+              private fun extFolderUri(parentPath: String): Uri? {
+                  val p = normalizeStoragePath(parentPath)
+                  val ext = "com.android.externalstorage.documents"
+                  if (p == "/storage/emulated/0")
+                      return android.provider.DocumentsContract.buildDocumentUri(ext, "primary:")
+                  if (p.startsWith("/storage/emulated/0/"))
+                      return android.provider.DocumentsContract.buildDocumentUri(
+                          ext, "primary:" + p.removePrefix("/storage/emulated/0/"))
+                  if (p.startsWith("/storage/")) {
+                      val rest = p.removePrefix("/storage/")
+                      val vol = rest.substringBefore('/')
+                      if (isVolumeId(vol)) {
+                          val rel = rest.removePrefix(vol).removePrefix("/")
+                          return android.provider.DocumentsContract.buildDocumentUri(
+                              ext, vol.uppercase(java.util.Locale.ROOT) + ":" + rel)
+                      }
+                  }
+                  return null
+              }
+
+              private fun mediaColumns(): Array<String> =
+                  if (android.os.Build.VERSION.SDK_INT >= 29)
+                      arrayOf("_data", "relative_path", "_display_name", "volume_name",
+                          "date_modified")
+                  else
+                      arrayOf("_data", "_display_name", "date_modified")
+
+              // مسار صف من مكتبة الوسائط: _data لو موجود، وإلا relative_path + الاسم
+              // (على أندرويد حديث _data ممكن يبقى فاضي لملفات تطبيقات تانية)
+              private fun mediaRowPath(c: android.database.Cursor): String? {
+                  fun col(name: String): String? {
+                      val i = c.getColumnIndex(name)
+                      return if (i >= 0 && !c.isNull(i)) c.getString(i) else null
+                  }
+                  val data = col("_data")
+                  if (!data.isNullOrEmpty()) return normalizeStoragePath(data)
+                  val rel = col("relative_path")?.trim('/') ?: return null
+                  val name = col("_display_name") ?: return null
+                  if (name.isEmpty()) return null
+                  val vol = col("volume_name")
+                  val base = if (vol.isNullOrEmpty() || vol == "external_primary")
+                      "/storage/emulated/0" else "/storage/" + vol
+                  return if (rel.isEmpty()) base + "/" + name
+                      else base + "/" + rel + "/" + name
+              }
+
+              // مسار ملف من رقمه في مكتبة الوسائط (msf: بتاع التحميلات،
+              // وimage:/document: بتوع مستندات الوسائط، وcontent://media/...)
+              private fun mediaStorePathById(id: String): String? {
+                  if (id.isEmpty() || !id.all { it.isDigit() }) return null
+                  return try {
+                      contentResolver.query(
+                          android.provider.MediaStore.Files.getContentUri("external"),
+                          mediaColumns(), "_id=?", arrayOf(id), null)?.use { c ->
+                          if (c.moveToFirst()) mediaRowPath(c) else null
+                      }
+                  } catch (e: Exception) {
                       null
                   }
               }
 
-              // المسار الحقيقي لو قدرنا نعرفه من معرّف المستند أو عمود _data
-              private fun realPathOf(uri: Uri): String? {
-                  if (uri.scheme == "file") return uri.path
-                  val docId = documentIdOf(uri)
-                  if (docId != null && docId.contains(':')) {
-                      val type = docId.substringBefore(':')
-                      val rest = docId.substringAfter(':')
-                      when {
-                          type == "primary" -> return "/storage/emulated/0/" + rest
-                          type == "home" -> return "/storage/emulated/0/Documents/" + rest
-                          type == "raw" -> return rest
-                          type.contains('-') -> return "/storage/" + type + "/" + rest
-                      }
-                  }
+              private fun dataColumnPath(uri: Uri): String? {
                   try {
                       contentResolver.query(uri, arrayOf("_data"), null, null, null)?.use { c ->
                           if (c.moveToFirst() && !c.isNull(0)) {
                               val p = c.getString(0)
-                              if (!p.isNullOrEmpty()) return p
+                              if (!p.isNullOrEmpty()) return normalizeStoragePath(p)
                           }
                       }
                   } catch (e: Exception) {
@@ -775,26 +853,238 @@ jobs:
                   return null
               }
 
+              // مسارات محتملة مستنتجة من أجزاء عنوان FileProvider/تطبيق تاني
+              // (POS2/واتساب): مسار كامل مدفون في العنوان، جذر FileProvider معروف،
+              // أو فولدر عام معروف (Download/WhatsApp/...) في نص العنوان.
+              private fun inferredPathCandidates(uri: Uri): List<String> {
+                  val segs = try {
+                      uri.pathSegments
+                  } catch (e: Exception) {
+                      emptyList()
+                  }
+                  if (segs.size < 2) return emptyList()
+                  val out = mutableListOf<String>()
+                  fun add(p: String?) {
+                      if (p.isNullOrEmpty()) return
+                      val n = normalizeStoragePath(p)
+                      if (!out.contains(n)) out.add(n)
+                  }
+                  val si = segs.indexOf("storage")
+                  if (si >= 0 && segs.size - si >= 3)
+                      add("/" + segs.drop(si).joinToString("/"))
+                  val sdi = segs.indexOf("sdcard")
+                  if (sdi >= 0 && segs.size - sdi >= 2)
+                      add("/storage/emulated/0/" + segs.drop(sdi + 1).joinToString("/"))
+                  // جذر FileProvider: أول جزء هو اسم الجذر في file_paths
+                  val root = segs[0].lowercase(java.util.Locale.ROOT)
+                  val rest = segs.drop(1).joinToString("/")
+                  val auth = uri.authority ?: ""
+                  val pkg = when {
+                      auth.endsWith(".fileprovider") -> auth.removeSuffix(".fileprovider")
+                      auth.contains(".fileprovider.") -> auth.substringBefore(".fileprovider.")
+                      else -> ""
+                  }
+                  when (root) {
+                      "external_files", "external-files", "externalfiles" ->
+                          if (pkg.isNotEmpty())
+                              add("/storage/emulated/0/Android/data/" + pkg + "/files/" + rest)
+                      "external_cache", "external-cache", "externalcache" ->
+                          if (pkg.isNotEmpty())
+                              add("/storage/emulated/0/Android/data/" + pkg + "/cache/" + rest)
+                      "external_media", "external-media", "externalmedia" ->
+                          if (pkg.isNotEmpty())
+                              add("/storage/emulated/0/Android/media/" + pkg + "/" + rest)
+                      "external", "external_storage", "externalstorage", "primary" ->
+                          add("/storage/emulated/0/" + rest)
+                      "root", "root_path", "rootpath" ->
+                          if (rest.startsWith("storage/")) add("/" + rest)
+                  }
+                  // فولدر عام معروف، سواء في أول العنوان أو في نصه
+                  val anchors = listOf("Download", "Downloads", "Documents", "Pictures",
+                      "DCIM", "Movies", "Music", "WhatsApp")
+                  for (i in segs.indices) {
+                      val s = segs[i]
+                      if (s == "Android" && i + 2 < segs.size &&
+                          (segs[i + 1] == "media" || segs[i + 1] == "data")) {
+                          add("/storage/emulated/0/" + segs.drop(i).joinToString("/"))
+                      } else if (anchors.contains(s) && segs.size - i >= 2) {
+                          if (s == "WhatsApp") {
+                              // مكان واتساب الحديث الأول، وبعده المكان القديم
+                              add("/storage/emulated/0/Android/media/com.whatsapp/" +
+                                  segs.drop(i).joinToString("/"))
+                              add("/storage/emulated/0/" + segs.drop(i).joinToString("/"))
+                          } else {
+                              add("/storage/emulated/0/" + segs.drop(i).joinToString("/"))
+                          }
+                      }
+                  }
+                  return out
+              }
 
-              // المسار الحقيقي من مكتبة الوسائط بالاسم والحجم (لو العنوان جاي من
-              // تطبيق تاني ومفيهوش مسار): بيفتح باب الكتابة المباشرة ومكان الملف.
-              private fun mediaPathOf(uri: Uri): String? {
-                  val (name, size) = docMeta(uri)
-                  if (name.isEmpty()) return null
-                  return try {
+              // أحسن مسار مستنتج: موجود فعلا بنفس الحجم يكسب، والموجود بحجم مختلف
+              // ملف تاني فبيترفض. verifiedOnly للكتابة المباشرة (لازم إثبات)،
+              // ومن غيرها بيستخدم كتلميح لفتح المختار على الفولدر بس.
+              private fun bestInferredPath(uri: Uri, verifiedOnly: Boolean): String? {
+                  val (_, size) = docMeta(uri)
+                  var best: String? = null
+                  var bestScore = -1
+                  for (cand in inferredPathCandidates(uri)) {
+                      val f = java.io.File(cand)
+                      val score = when {
+                          f.isFile && (size <= 0 || f.length() == size) -> 3
+                          f.isFile -> -2
+                          f.parentFile?.isDirectory == true -> 2
+                          else -> 1
+                      }
+                      if (score > bestScore) {
+                          bestScore = score
+                          best = cand
+                      }
+                  }
+                  if (bestScore < 0) return null
+                  if (verifiedOnly && bestScore < 3) return null
+                  if (verifiedOnly && bestScore == 3) {
+                      // نسختين موجودين بنفس الحجم من تخمين الفولدرات: مش موثوق
+                      // للكتابة. الاستثناء أول مرشح لأنه مسار صريح في العنوان
+                      // (storage/... أو جذر FileProvider) مش تخمين.
+                      val cands = inferredPathCandidates(uri)
+                      val existing = cands.filter {
+                          val f = java.io.File(it)
+                          f.isFile && (size <= 0 || f.length() == size)
+                      }
+                      if (existing.size > 1 && best != cands.firstOrNull()) return null
+                  }
+                  return best
+              }
+
+              // المسار الحقيقي الموثوق بس. معرّف المستند بيتفسر حسب صاحب العنوان:
+              // externalstorage (primary/home/كارت) مسار، وraw: مسار صريح،
+              // وmsf:/image:/document: أرقام في مكتبة الوسائط مش فولدرات.
+              private fun realPathOf(uri: Uri): String? {
+                  if (uri.scheme == "file") return uri.path?.let { normalizeStoragePath(it) }
+                  val auth = uri.authority ?: ""
+                  val ext = "com.android.externalstorage.documents"
+                  val docId = documentIdOf(uri)
+                  if (docId != null && docId.contains(':')) {
+                      val type = docId.substringBefore(':')
+                      val rest = docId.substringAfter(':')
+                      when {
+                          auth == ext && type == "primary" ->
+                              return normalizeStoragePath("/storage/emulated/0/" + rest)
+                          auth == ext && type == "home" ->
+                              return normalizeStoragePath("/storage/emulated/0/Documents/" + rest)
+                          auth == ext && isVolumeId(type) ->
+                              return normalizeStoragePath("/storage/" + type + "/" + rest)
+                          type == "raw" && rest.startsWith("/") ->
+                              return normalizeStoragePath(rest)
+                          auth == "com.android.providers.downloads.documents" && type == "msf" ->
+                              mediaStorePathById(rest)?.let { return it }
+                          auth == "com.android.providers.media.documents" &&
+                              (type == "image" || type == "video" || type == "audio" ||
+                                  type == "document") ->
+                              mediaStorePathById(rest)?.let { return it }
+                      }
+                  }
+                  if (auth == "media") {
+                      val last = uri.lastPathSegment
+                      if (last != null) mediaStorePathById(last)?.let { return it }
+                  }
+                  dataColumnPath(uri)?.let { return it }
+                  return bestInferredPath(uri, true)
+              }
+
+              // كل نسخ مكتبة الوسائط بنفس الاسم (والحجم لو معروف)، مش أول واحدة بس
+              private fun mediaCandidatesOf(
+                  uri: Uri, nameFallback: String = ""): List<Pair<String, Long>> {
+                  val (metaName, size) = docMeta(uri)
+                  val name = if (metaName.contains('.') || nameFallback.isEmpty())
+                      metaName else nameFallback
+                  if (name.isEmpty()) return emptyList()
+                  val out = mutableListOf<Pair<String, Long>>()
+                  try {
                       val sel = if (size > 0) "_display_name=? AND _size=?" else "_display_name=?"
                       val args = if (size > 0) arrayOf(name, size.toString()) else arrayOf(name)
                       contentResolver.query(
                           android.provider.MediaStore.Files.getContentUri("external"),
-                          arrayOf("_data"), sel, args, null)?.use { c ->
-                          if (c.moveToFirst() && !c.isNull(0)) {
-                              val p = c.getString(0)
-                              if (!p.isNullOrEmpty() && java.io.File(p).isFile) return p
+                          mediaColumns(), sel, args, null)?.use { c ->
+                          val mi = c.getColumnIndex("date_modified")
+                          while (c.moveToNext() && out.size < 100) {
+                              val p = mediaRowPath(c) ?: continue
+                              val mod = if (mi >= 0 && !c.isNull(mi)) c.getLong(mi) else 0L
+                              if (out.none { it.first.equals(p, ignoreCase = true) })
+                                  out.add(Pair(p, mod))
                           }
                       }
-                      null
-                  } catch (e: Exception) { null }
+                  } catch (e: Exception) {
+                  }
+                  return out
               }
+
+              private fun origModifiedSec(uri: Uri): Long {
+                  for (col in listOf("last_modified", "date_modified")) {
+                      try {
+                          contentResolver.query(uri, arrayOf(col), null, null, null)?.use { c ->
+                              if (c.moveToFirst() && !c.isNull(0)) {
+                                  var v = c.getLong(0)
+                                  if (v > 100000000000L) v /= 1000
+                                  if (v > 0) return v
+                              }
+                          }
+                      } catch (e: Exception) {
+                      }
+                  }
+                  return 0L
+              }
+
+              // حسم نسخ مكتبة الوسائط: نسخة واحدة، أو تلميح العنوان/المصدر/وقت
+              // التعديل بيحسمها لواحدة. مكررات مش محسومة بترجع null، عمرنا ما
+              // نختار أول نسخة وخلاص (ممكن تبقى نسخة مكررة في فولدر تاني).
+              private fun resolveMediaCandidates(
+                  uri: Uri, cands: List<Pair<String, Long>>): String? {
+                  if (cands.isEmpty()) return null
+                  if (cands.size == 1) return cands[0].first
+                  val hint = bestInferredPath(uri, false)
+                  if (hint != null) {
+                      val hit = cands.filter { it.first.equals(hint, ignoreCase = true) }
+                      if (hit.size == 1) return hit[0].first
+                      val hintParent = java.io.File(hint).parent
+                      if (hintParent != null) {
+                          val inFolder = cands.filter {
+                              java.io.File(it.first).parent
+                                  ?.equals(hintParent, ignoreCase = true) == true
+                          }
+                          if (inFolder.size == 1) return inFolder[0].first
+                      }
+                  }
+                  val auth = uri.authority ?: ""
+                  if (auth.startsWith("com.whatsapp")) {
+                      val wa = cands.filter {
+                          it.first.contains("/WhatsApp/", ignoreCase = true)
+                      }
+                      if (wa.size == 1) return wa[0].first
+                  }
+                  if (auth == "com.android.providers.downloads.documents") {
+                      val dl = cands.filter {
+                          val par = java.io.File(it.first).parent ?: ""
+                          par.endsWith("/Download", ignoreCase = true) ||
+                              par.contains("/Download/", ignoreCase = true)
+                      }
+                      if (dl.size == 1) return dl[0].first
+                  }
+                  val mod = origModifiedSec(uri)
+                  if (mod > 0) {
+                      val near = cands.filter {
+                          it.second > 0 && kotlin.math.abs(it.second - mod) <= 2
+                      }
+                      if (near.size == 1) return near[0].first
+                  }
+                  return null
+              }
+
+              // المسار الحقيقي من مكتبة الوسائط بالاسم والحجم لو العنوان جاي من
+              // تطبيق تاني ومفيهوش مسار، وبشرط النسخة تبقى محسومة مش مكررة
+              private fun mediaPathOf(uri: Uri): String? =
+                  resolveMediaCandidates(uri, mediaCandidatesOf(uri))
 
               private fun directPathFile(uri: Uri): java.io.File? {
                   val p = realPathOf(uri) ?: mediaPathOf(uri) ?: return null
@@ -802,32 +1092,91 @@ jobs:
                   return if (f.isFile) f else null
               }
 
-              // مكان الملف الأصلي كعنوان مستند فولدر، عشان مختار النظام يفتح
-              // على الفولدر اللي فيه الملف على طول بدل ما المستخدم يدوّر عليه.
-              // عنوان المستند نفسه (الملف) بعض الأجهزة بتتجاهله، فبنبعت الفولدر.
-              private fun initialUriFor(orig: Uri): Uri? {
+              // واتساب من غير أي مسار في العنوان: فولدر الوسائط حسب نوع/اسم الملف،
+              // تلميح لفتح المختار بس، مش مسار كتابة
+              private fun whatsAppFolderGuess(uri: Uri, nameFallback: String = ""): String? {
+                  val auth = uri.authority ?: ""
+                  if (!auth.startsWith("com.whatsapp")) return null
+                  val (name, _) = docMeta(uri)
+                  val n = when {
+                      name.contains('.') -> name
+                      nameFallback.isNotEmpty() -> nameFallback
+                      name.isNotEmpty() -> name
+                      else -> uri.lastPathSegment ?: ""
+                  }
+                  val folder = when {
+                      n.startsWith("IMG-", true) || n.endsWith(".jpg", true) ||
+                          n.endsWith(".jpeg", true) || n.endsWith(".png", true) ||
+                          n.endsWith(".webp", true) -> "WhatsApp Images"
+                      n.startsWith("VID-", true) || n.endsWith(".mp4", true) ->
+                          "WhatsApp Video"
+                      n.startsWith("AUD-", true) || n.startsWith("PTT-", true) ->
+                          "WhatsApp Audio"
+                      else -> "WhatsApp Documents"
+                  }
+                  return "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/" + folder
+              }
+
+              // مكان الملف الأصلي كعنوان مستند فولدر externalstorage، عشان مختار
+              // النظام يفتح على الفولدر اللي فيه الملف على طول بدل ما المستخدم
+              // يدوّر عليه. الأولوية للمسار الحقيقي، ومعرّف مستند غير
+              // externalstorage (msf:/image:/رقم تحميلات) عمره ما يتحول لفولدر.
+              private fun initialUriFor(orig: Uri, nameFallback: String = ""): Uri? {
                   try {
-                      val docId = documentIdOf(orig)
-                      if (docId != null && orig.authority != null) {
-                          val parent = if (docId.contains('/'))
-                              docId.substringBeforeLast('/') else docId.substringBefore(':') + ":"
-                          return android.provider.DocumentsContract.buildDocumentUri(orig.authority, parent)
+                      val path = realPathOf(orig)
+                      if (path != null) {
+                          val parent = java.io.File(path).parent
+                          if (parent != null) extFolderUri(parent)?.let { return it }
+                          // مسار خاص بتطبيق والمختار مبيفتحوش: كمّل للتلميحات اللي تحت
                       }
-                      val path = realPathOf(orig) ?: mediaPathOf(orig) ?: return null
-                      val parentPath = java.io.File(path).parent ?: return null
-                      val ext = "com.android.externalstorage.documents"
-                      if (parentPath == "/storage/emulated/0")
-                          return android.provider.DocumentsContract.buildDocumentUri(ext, "primary:")
-                      if (parentPath.startsWith("/storage/emulated/0/"))
-                          return android.provider.DocumentsContract.buildDocumentUri(
-                              ext, "primary:" + parentPath.removePrefix("/storage/emulated/0/"))
-                      val m = Regex("^/storage/([0-9A-Fa-f]{4}-[0-9A-Fa-f]{4})(/.*)?$").find(parentPath)
-                      if (m != null) {
-                          val rel = (m.groupValues[2]).removePrefix("/")
-                          return android.provider.DocumentsContract.buildDocumentUri(
-                              ext, m.groupValues[1] + ":" + rel)
+                      val auth = orig.authority ?: ""
+                      if (auth == "com.android.externalstorage.documents") {
+                          val docId = documentIdOf(orig)
+                          if (docId != null && docId.contains(':')) {
+                              if (android.provider.DocumentsContract.isTreeUri(orig))
+                                  return android.provider.DocumentsContract
+                                      .buildDocumentUri(auth, docId)
+                              val parentDoc = if (docId.contains('/'))
+                                  docId.substringBeforeLast('/')
+                                  else docId.substringBefore(':') + ":"
+                              if (parentDoc == "home:")
+                                  return android.provider.DocumentsContract
+                                      .buildDocumentUri(auth, "primary:Documents")
+                              if (parentDoc.startsWith("home:"))
+                                  return android.provider.DocumentsContract.buildDocumentUri(
+                                      auth, "primary:Documents/" + parentDoc.removePrefix("home:"))
+                              return android.provider.DocumentsContract
+                                  .buildDocumentUri(auth, parentDoc)
+                          }
                       }
-                  } catch (e: Exception) { }
+                      val cands = mediaCandidatesOf(orig, nameFallback)
+                      val media = resolveMediaCandidates(orig, cands)
+                      if (media != null) {
+                          val parent = java.io.File(media).parent
+                          if (parent != null) extFolderUri(parent)?.let { return it }
+                      } else if (cands.isNotEmpty()) {
+                          // مكررات مش محسومة كملف، بس لو كلها في نفس الفولدر فهو ده المكان
+                          val parents = linkedMapOf<String, String>()
+                          for (cand in cands) {
+                              val par = java.io.File(cand.first).parent ?: continue
+                              val key = normalizeStoragePath(par)
+                                  .lowercase(java.util.Locale.ROOT)
+                              if (!parents.containsKey(key)) parents[key] = par
+                          }
+                          if (parents.size == 1)
+                              extFolderUri(parents.values.first())?.let { return it }
+                      }
+                      val hint = bestInferredPath(orig, false)
+                      if (hint != null) {
+                          val parent = java.io.File(hint).parent
+                          if (parent != null) extFolderUri(parent)?.let { return it }
+                      }
+                      val wa = whatsAppFolderGuess(orig, nameFallback)
+                      if (wa != null) extFolderUri(wa)?.let { return it }
+                      if (auth == "com.android.providers.downloads.documents")
+                          return extFolderUri("/storage/emulated/0/Download")
+                  } catch (e: Exception) {
+                  }
                   return null
               }
 
@@ -941,7 +1290,7 @@ jobs:
           }
           """.replace('PKG', pkg)
           open(p, 'w', encoding='utf-8').write(code)
-          assert '"a2r/cam_hw"' in code and '"a2r/tilt"' in code and '"a2r/update"' in code and '"a2r/open_files"' in code and '"pickSameFile"' in code and 'FLAG_GRANT_WRITE_URI_PERMISSION' in code and 'FLAG_GRANT_PERSISTABLE_URI_PERMISSION' in code
+          assert '"a2r/cam_hw"' in code and '"a2r/tilt"' in code and '"a2r/update"' in code and '"a2r/open_files"' in code and '"pickSameFile"' in code and 'FLAG_GRANT_WRITE_URI_PERMISSION' in code and 'FLAG_GRANT_PERSISTABLE_URI_PERMISSION' in code and 'initialUriFor' in code and 'com.android.externalstorage.documents' in code
           print(p, pkg)
           PY
 
