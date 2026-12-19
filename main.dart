@@ -4647,6 +4647,441 @@ Future<bool> askYesNo(BuildContext context, String title, String body,
   return r ?? false;
 }
 
+
+// >>> FILESEARCH — بحث «ملفاتي» بالاسم والتاريخ (دوال صافية عشان تتجرّب لوحدها)
+/// تطبيع بحث الملفات: همزات/تاء مربوطة/ألف مقصورة واحد، والأرقام العربية
+/// (٠١٢٣) والفارسية (۰۱۲۳) بتتحول لأرقام عادية، والإنجليزي صغير.
+String fileSearchNorm(String s) {
+  var out = s
+      .toLowerCase()
+      .replaceAll(RegExp('[أإآ]'), 'ا')
+      .replaceAll('ة', 'ه')
+      .replaceAll('ى', 'ي')
+      .replaceAll('ؤ', 'و')
+      .replaceAll('ئ', 'ي');
+  const ar = '٠١٢٣٤٥٦٧٨٩';
+  const fa = '۰۱۲۳۴۵۶۷۸۹';
+  for (var i = 0; i < 10; i++) {
+    out = out.replaceAll(ar[i], '$i').replaceAll(fa[i], '$i');
+  }
+  return out.replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+const _kMonthNames = <String>[
+  'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+  'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
+];
+
+/// كل صيغ التاريخ اللي ممكن الموظف يكتبها: 2026-12-19 / 19/12/2026 /
+/// 19/12 / 19-12 / «19 ديسمبر» / النهارده / امبارح.
+String fileSearchDateText(DateTime t, {DateTime? now}) {
+  String two(int v) => v.toString().padLeft(2, '0');
+  final d = two(t.day), m = two(t.month), y = '${t.year}';
+  final n = now ?? DateTime.now();
+  final today = DateTime(n.year, n.month, n.day);
+  final day = DateTime(t.year, t.month, t.day);
+  final diff = today.difference(day).inDays;
+  final rel = diff == 0 ? 'النهارده اليوم' : (diff == 1 ? 'امبارح' : '');
+  return '$y-$m-$d $d/$m/$y $d/$m $d-$m-$y $d-$m ${t.day} ${_kMonthNames[t.month - 1]} ${_kMonthNames[t.month - 1]} $y $rel';
+}
+
+/// ملف يطابق البحث؟ الاسم + أي تاريخ من تواريخه، وكل كلمة في البحث لازم
+/// تكون موجودة. [day] = يوم معين مختار من التقويم (لازم تاريخ يقع فيه).
+bool fileSearchMatch(String name, List<DateTime> dates, String query, DateTime? day) {
+  if (day != null &&
+      !dates.any((t) => t.year == day.year && t.month == day.month && t.day == day.day)) {
+    return false;
+  }
+  final words = fileSearchNorm(query).split(' ').where((w) => w.isNotEmpty);
+  if (words.isEmpty) return true;
+  final hay =
+      fileSearchNorm('$name ${dates.map((t) => fileSearchDateText(t)).join(' ')}');
+  return words.every(hay.contains);
+}
+// <<< FILESEARCH
+
+// >>> DUPIMG — كشف الصورة المكررة بمحتواها قبل الحفظ (دوال صافية للتجربة)
+// الكشف على محتوى الصورة نفسه، مش اسم الملف ولا نسخة طبق الأصل بس:
+// نفس الورقة لو اتصورت مرتين (إضاءة/مكان/حجم مختلفين شوية، أو اتفلترت
+// أو اتقصت) بتتقارن بصمتها البصرية: شبكة سطوع ١٢×١٢ للصورة كلها،
+// وشبكة تانية لمحتوى الورقة بس بعد قص الفراغ اللي حواليه وتطبيع الإضاءة.
+const kDupGrid = 12; // شبكة الصورة كلها
+const kDupContentGrid = 16; // شبكة محتوى الورقة (أدق، عشان إيصالات شبه بعض متتلخبطش)
+const kDupWholeDistance = 0.14; // نفس الصورة/فلتر مختلف
+const kDupContentDistance = 0.26; // نفس المحتوى متصور تاني
+
+/// بصمة النسخة طبق الأصل (نفس البايتات بالظبط).
+String dupExactHash(Uint8List b) {
+  var h1 = 0x811c9dc5;
+  var h2 = 0x01000193 ^ b.length;
+  for (final x in b) {
+    h1 = ((h1 ^ x) * 0x01000193) & 0xffffffff;
+    h2 = ((h2 * 33) ^ x) & 0xffffffff;
+  }
+  return '${b.length}:$h1:$h2';
+}
+
+/// شبكة سطوع مطبّعة (متوسط صفر وانحراف واحد) من بكسلات RGBA مصغّرة.
+/// [trimContent]: الشبكة على حدود المحتوى الغامق بس (الورقة) من غير
+/// الفراغ اللي حواليها، فاختلاف مكان الورقة في الكادر ميبوّظش المقارنة.
+/// بيرجّع الشبكة ونسبة الطول للعرض بتاعة المنطقة اللي اتاخدت منها.
+/// شبكة فاضية = صورة سادة مفيهاش محتوى يتقارن (النسخة طبق الأصل بس).
+({List<double> grid, double aspect}) dupGridFromRgba(Uint8List px, int w, int h,
+    {bool trimContent = false, int gridN = kDupGrid}) {
+  if (w <= 0 || h <= 0 || px.length < w * h * 4) {
+    return (grid: const <double>[], aspect: 0);
+  }
+  final lum = List<double>.filled(w * h, 0);
+  for (var i = 0; i < w * h; i++) {
+    final j = i * 4;
+    lum[i] = (px[j] * 54 + px[j + 1] * 183 + px[j + 2] * 19) / 256;
+  }
+  // تنعيم خفيف: نفس الورقة متصورة تاني بتتحرك سنة، والخطوط الرفيعة
+  // من غير تنعيم بتقفز بين خلايا الشبكة وتبوّظ المقارنة.
+  final blurR = (w ~/ 40).clamp(1, 5);
+  for (var pass = 0; pass < 2; pass++) {
+    // أفقي وبعدين رأسي (نفس النتيجة وأسرع بكتير من مربع كامل)
+    var src = List<double>.of(lum);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        var s2 = 0.0, c2 = 0;
+        for (var dx = -blurR; dx <= blurR; dx++) {
+          final xx = x + dx;
+          if (xx < 0 || xx >= w) continue;
+          s2 += src[y * w + xx];
+          c2++;
+        }
+        lum[y * w + x] = s2 / c2;
+      }
+    }
+    src = List<double>.of(lum);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        var s2 = 0.0, c2 = 0;
+        for (var dy = -blurR; dy <= blurR; dy++) {
+          final yy = y + dy;
+          if (yy < 0 || yy >= h) continue;
+          s2 += src[yy * w + x];
+          c2++;
+        }
+        lum[y * w + x] = s2 / c2;
+      }
+    }
+  }
+  var x0 = 0, y0 = 0, x1 = w, y1 = h;
+  if (trimContent) {
+    // حد أوتسو بين الحبر والورق من هيستوجرام السطوع
+    final hist = List<int>.filled(256, 0);
+    for (final v in lum) {
+      hist[v.clamp(0, 255).toInt()]++;
+    }
+    var sumAll = 0.0;
+    for (var i = 0; i < 256; i++) {
+      sumAll += i * hist[i];
+    }
+    var sumB = 0.0, wB = 0, best = -1.0, thr = 170;
+    for (var i = 0; i < 256; i++) {
+      wB += hist[i];
+      if (wB == 0) continue;
+      final wF = w * h - wB;
+      if (wF == 0) break;
+      sumB += i * hist[i];
+      final mB = sumB / wB, mF = (sumAll - sumB) / wF;
+      final between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > best) {
+        best = between;
+        thr = i;
+      }
+    }
+    final xs = <int>[], ys = <int>[];
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        if (lum[y * w + x] <= thr) {
+          xs.add(x);
+          ys.add(y);
+        }
+      }
+    }
+    final frac = xs.length / (w * h);
+    if (frac > 0.003 && frac < 0.70) {
+      xs.sort();
+      ys.sort();
+      // حدود قوية: بنشيل أبعد ٠٫٢٪ من النقط عشان نقطة شاذة متوسّعش الحدود
+      int at(List<int> l, double q) =>
+          l[(l.length * q).floor().clamp(0, l.length - 1)];
+      final bx0 = at(xs, 0.002), bx1 = at(xs, 0.998) + 1;
+      final by0 = at(ys, 0.002), by1 = at(ys, 0.998) + 1;
+      if (bx1 - bx0 >= w * 0.2 && by1 - by0 >= h * 0.2) {
+        x0 = bx0;
+        x1 = bx1;
+        y0 = by0;
+        y1 = by1;
+      }
+    }
+  }
+  final g = List<double>.filled(gridN * gridN, 0);
+  for (var gy = 0; gy < gridN; gy++) {
+    final ry0 = y0 + (y1 - y0) * gy ~/ gridN;
+    final ry1 = math.max(ry0 + 1, y0 + (y1 - y0) * (gy + 1) ~/ gridN);
+    for (var gx = 0; gx < gridN; gx++) {
+      final rx0 = x0 + (x1 - x0) * gx ~/ gridN;
+      final rx1 = math.max(rx0 + 1, x0 + (x1 - x0) * (gx + 1) ~/ gridN);
+      var s = 0.0, c = 0;
+      for (var y = ry0; y < ry1 && y < h; y++) {
+        for (var x = rx0; x < rx1 && x < w; x++) {
+          s += lum[y * w + x];
+          c++;
+        }
+      }
+      g[gy * gridN + gx] = c == 0 ? 0 : s / c;
+    }
+  }
+  // تنعيم الشبكة نفسها مع جيرانها (إزاحة صغيرة في التصوير متغيّرش النتيجة)
+  final raw = List<double>.of(g);
+  for (var gy = 0; gy < gridN; gy++) {
+    for (var gx = 0; gx < gridN; gx++) {
+      var s2 = raw[gy * gridN + gx] * 4, c2 = 4;
+      for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+          if (dx == 0 && dy == 0) continue;
+          final xx = gx + dx, yy = gy + dy;
+          if (xx < 0 || xx >= gridN || yy < 0 || yy >= gridN) continue;
+          s2 += raw[yy * gridN + xx];
+          c2++;
+        }
+      }
+      g[gy * gridN + gx] = s2 / c2;
+    }
+  }
+  final mean = g.reduce((a, b) => a + b) / g.length;
+  var varSum = 0.0;
+  for (final v in g) {
+    varSum += (v - mean) * (v - mean);
+  }
+  final std = math.sqrt(varSum / g.length);
+  final aspect = (y1 - y0) / (x1 - x0);
+  if (std < 2) return (grid: const <double>[], aspect: aspect);
+  return (grid: [for (final v in g) (v - mean) / std], aspect: aspect);
+}
+
+/// متوسط الفرق المطلق بين شبكتين مطبّعتين. ٩٩٩ = مفيش مقارنة.
+double dupGridDistance(List<double> a, List<double> b) {
+  if (a.isEmpty || a.length != b.length) return 999;
+  var s = 0.0;
+  for (var i = 0; i < a.length; i++) {
+    s += (a[i] - b[i]).abs();
+  }
+  return s / a.length;
+}
+
+/// تدوير الشبكة ٩٠° مع عقارب الساعة (نفس الورقة متصورة مقلوبة/بالعرض).
+List<double> dupRotateGrid(List<double> g) {
+  final n = math.sqrt(g.length).round();
+  if (g.length != n * n) return g;
+  return [
+    for (var y = 0; y < n; y++)
+      for (var x = 0; x < n; x++) g[(n - 1 - x) * n + y]
+  ];
+}
+
+/// أقرب مسافة بين شبكتين في الأربع اتجاهات.
+double dupGridMinDistance(List<double> a, List<double> b) {
+  var best = dupGridDistance(a, b);
+  var r = b;
+  for (var i = 0; i < 3 && best > 0; i++) {
+    r = dupRotateGrid(r);
+    best = math.min(best, dupGridDistance(a, r));
+  }
+  return best;
+}
+
+bool _dupAspectOk(double a, double b, double tol) {
+  if (a <= 0 || b <= 0) return false;
+  bool close(double x, double y) => (x - y).abs() / math.max(x, y) <= tol;
+  return close(a, b) || close(a, 1 / b); // متصورة بالعرض بدل الطول
+}
+
+/// نفس المحتوى؟ يا شبكة الصورة كلها قريبة قوي (نفس الصورة/فلتر)،
+/// يا شبكة محتوى الورقة قريبة (نفس الورقة متصورة تاني).
+bool dupVisualMatch(
+    double aAspect, List<double> aWhole, double aContentAspect, List<double> aContent,
+    double bAspect, List<double> bWhole, double bContentAspect, List<double> bContent) {
+  final wholeOk = _dupAspectOk(aAspect, bAspect, 0.04) &&
+      dupGridMinDistance(aWhole, bWhole) <= kDupWholeDistance;
+  final contentOk = _dupAspectOk(aContentAspect, bContentAspect, 0.08) &&
+      dupGridMinDistance(aContent, bContent) <= kDupContentDistance;
+  return wholeOk || contentOk;
+}
+// <<< DUPIMG
+
+class _DupFp {
+  final int size;
+  String? hash; // بيتحسب بس لو الحجم طابق صورة جديدة (للنسخة طبق الأصل)
+  final double aspect;
+  final List<double> whole;
+  final double contentAspect;
+  final List<double> content;
+  _DupFp(this.size, this.hash, this.aspect, this.whole, this.contentAspect, this.content);
+}
+
+final _dupFpCache = <String, _DupFp?>{};
+
+/// بصمة محتوى صورة من نسخة مصغّرة (من غير ما نقرا الملف كله في الرام).
+Future<_DupFp?> _dupFingerprint(String path) async {
+  try {
+    final f = File(path);
+    final st = await f.stat();
+    if (st.size <= 0) return null;
+    final key = '$path|${st.size}|${st.modified.millisecondsSinceEpoch}';
+    if (_dupFpCache.containsKey(key)) return _dupFpCache[key];
+    _DupFp? fp;
+    final buf = await ui.ImmutableBuffer.fromFilePath(path);
+    try {
+      final codec = await ui.instantiateImageCodecWithSize(buf,
+          getTargetSize: (w, h) {
+        final scale = math.min(160 / w, math.min(480 / h, 1.0));
+        return ui.TargetImageSize(width: math.max(1, (w * scale).round()));
+      });
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      final img = frame.image;
+      final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final iw = img.width, ih = img.height;
+      img.dispose();
+      if (bd != null) {
+        final px = _bytesOf(bd);
+        final whole = dupGridFromRgba(px, iw, ih);
+        final content =
+            dupGridFromRgba(px, iw, ih, trimContent: true, gridN: kDupContentGrid);
+        fp = _DupFp(st.size, null, whole.aspect, whole.grid, content.aspect, content.grid);
+      }
+    } catch (e, st2) {
+      AppLog.e('dupFp.decode', e, st2);
+    }
+    if (_dupFpCache.length >= 96) _dupFpCache.remove(_dupFpCache.keys.first);
+    _dupFpCache[key] = fp;
+    return fp;
+  } catch (e, st) {
+    AppLog.e('dupFp', e, st);
+    return null;
+  }
+}
+
+Future<String?> _dupHashOf(String path, _DupFp fp) async {
+  if (fp.hash != null) return fp.hash;
+  try {
+    fp.hash = dupExactHash(await File(path).readAsBytes());
+  } catch (e, st) {
+    AppLog.e('dupHash', e, st);
+  }
+  return fp.hash;
+}
+
+/// بيدوّر على صورة بنفس المحتوى في [existing] (وبيقارن بأصل كل صورة
+/// المحفوظ جنبها كمان، عشان المعدّلة/المقصوصة تتكشف). exact = نفس
+/// البايتات بالظبط، غير كده نفس المحتوى متصور/محفوظ تاني.
+Future<({String path, bool exact})?> findDuplicateImage(
+    String candidate, Iterable<String> existing,
+    {bool exactOnly = false}) async {
+  final cand = await _dupFingerprint(candidate);
+  if (cand == null) return null;
+  String? candHash;
+  ({String path, bool exact})? near;
+  for (final p in existing) {
+    if (p == candidate || p.toLowerCase().endsWith('.pdf')) continue;
+    for (final q in [p, Store.baseOf(p)]) {
+      if (q == candidate) continue;
+      final fp = await _dupFingerprint(q);
+      if (fp == null) continue;
+      if (fp.size == cand.size) {
+        candHash ??= await _dupHashOf(candidate, cand);
+        final h = await _dupHashOf(q, fp);
+        if (candHash != null && h == candHash) return (path: p, exact: true);
+      }
+      if (!exactOnly &&
+          near == null &&
+          dupVisualMatch(cand.aspect, cand.whole, cand.contentAspect, cand.content,
+              fp.aspect, fp.whole, fp.contentAspect, fp.content)) {
+        near = (path: p, exact: false);
+      }
+    }
+  }
+  return near;
+}
+
+Widget _dupThumb(String path, String label) => Column(children: [
+      ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.file(File(path),
+            height: 110,
+            width: double.infinity,
+            fit: BoxFit.cover,
+            cacheWidth: 300,
+            errorBuilder: (ctx, err, stack) => const SizedBox(
+                height: 110, child: Icon(Icons.image_not_supported_rounded))),
+      ),
+      const SizedBox(height: 4),
+      Text(label,
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+    ]);
+
+/// قبل حفظ صورة جديدة: لو محتواها موجود أصلًا في [where] بننبّه تنبيه
+/// واضح بصور الاتنين، والموظف يختار يكمل ويحفظها كمان أو يلغي.
+/// بيرجّع true = كمّل واحفظ، false = إلغاء ومتحفظش.
+/// [exactOnly] لأماكن الشكل فيها متشابه قصداً (وش وضهر البطاقة).
+Future<bool> confirmImageNotDuplicate(
+    BuildContext context, String candidate, Iterable<String> existing,
+    {required String where, bool exactOnly = false}) async {
+  try {
+    final dup = await findDuplicateImage(candidate, existing, exactOnly: exactOnly);
+    if (dup == null) return true;
+    if (!context.mounted) return false;
+    final go = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Row(children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.orange),
+            SizedBox(width: 8),
+            Expanded(child: Text('صورة مكررة')),
+          ]),
+          content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(dup.exact
+                    ? 'نفس الصورة بالظبط موجودة أصلًا في $where.'
+                    : 'نفس محتوى الصورة موجود أصلًا في $where — شكلها اتصورت أو اتحفظت قبل كده، حتى لو الملف مختلف.'),
+                const SizedBox(height: 12),
+                Row(children: [
+                  Expanded(child: _dupThumb(dup.path, 'الموجودة')),
+                  const SizedBox(width: 12),
+                  Expanded(child: _dupThumb(candidate, 'الجديدة')),
+                ]),
+                const SizedBox(height: 12),
+                const Text('تحفظ الجديدة كمان ولا تلغي؟',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+              ]),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('إلغاء')),
+            FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('كمّل واحفظها')),
+          ],
+        ),
+      ),
+    );
+    return go ?? false;
+  } catch (e, st) {
+    AppLog.e('dupCheck', e, st);
+    return true; // الكشف نفسه لو عطّل مبيمنعش الحفظ
+  }
+}
+
 /// بيتطلب أول ما التطبيق يفتح. الكاميرا بس: المعرض بيشتغل من منتقي الصور بتاع النظام من غير إذن.
 Future<void> requestAllPermissions() async {
   try {
@@ -9535,8 +9970,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   DateTime? receiptsSentAt; // نفس الكلام للإيصالات
   List<Map<String, Object?>> savedB = []; // باتشات قديمة في "ملفاتي" (الأحدث الأول)
   List<Map<String, Object?>> savedR = []; // إيصالات قديمة في "ملفاتي"
+  List<ScanDoc> scanDocs = []; // مستندات السكانر (للبحث بالاسم والتاريخ في "ملفاتي")
   int trashN = 0; // عدد اللي في سلة المحذوفات
   bool busy = false;
+  final _filesSearchCtrl = TextEditingController(); // بحث "ملفاتي" بالاسم أو التاريخ
+  String _filesQ = '';
+  DateTime? _filesDay; // يوم معين من التقويم
 
   @override
   void initState() {
@@ -9553,6 +9992,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   void dispose() {
     OpenedFiles.signal.removeListener(_onOpenedSignal);
     WidgetsBinding.instance.removeObserver(this);
+    _filesSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -9756,7 +10196,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         return 0;
       }
     });
-    final sc = (await ScanDocs.all()).length;
+    final sd = await ScanDocs.all();
+    final sc = sd.length;
     final sb = await Store.saved(true);
     final sr = await Store.saved(false);
     final tn = await Trash.count();
@@ -9765,6 +10206,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       trashN = tn;
       saved = sv;
       scanCount = sc;
+      scanDocs = sd;
       savedB = sb;
       savedR = sr;
       draft = d;
@@ -9811,7 +10253,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     width: 48, height: 48, fit: BoxFit.cover, cacheWidth: 150),
               ),
         title: Text(_savedKind(path)),
-        subtitle: Text(_savedDate(path)),
+        subtitle: Text('${_savedDate(path)}\n${path.split('/').last}',
+            maxLines: 2, overflow: TextOverflow.ellipsis),
         onTap: () => pdfFile
             ? OpenFilex.open(path)
             : Navigator.push(context, MaterialPageRoute(builder: (_) {
@@ -10026,6 +10469,79 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               icon: const Icon(Icons.delete_rounded, color: Colors.red),
               onPressed: busy ? null : () => _trashSaved(batch, i)),
         ]),
+      ),
+    );
+  }
+
+  DateTime? _fileDateOf(String path) {
+    try {
+      return File(path).lastModifiedSync();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  List<DateTime> _datesOf(Iterable<DateTime?> l) =>
+      [for (final t in l) ?t];
+
+  bool _matchFile(String name, List<DateTime> dates) =>
+      fileSearchMatch(name, dates, _filesQ, _filesDay);
+
+  String _sessionName(Map<String, Object?> it, bool batch) {
+    final files = SavedSlots.files(it).map((p) => p.split('/').last).join(' ');
+    return batch
+        ? 'باتش قديم ${it['bi_total'] ?? ''} $files'
+        : 'إيصالات قديمة ايصالات $files';
+  }
+
+  List<DateTime> _sessionDates(Map<String, Object?> it, bool batch) => _datesOf([
+        if (it['savedAt'] is int)
+          DateTime.fromMillisecondsSinceEpoch(it['savedAt'] as int),
+        if (it[batch ? 'batchSentAt' : 'rcSentAt'] is int)
+          DateTime.fromMillisecondsSinceEpoch(
+              it[batch ? 'batchSentAt' : 'rcSentAt'] as int),
+        if (it['pdfTime'] is int)
+          DateTime.fromMillisecondsSinceEpoch(it['pdfTime'] as int),
+        ...SavedSlots.files(it).map(_fileDateOf),
+      ]);
+
+  Future<void> _pickFilesDay() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _filesDay ?? now,
+      firstDate: DateTime(now.year - 5),
+      lastDate: DateTime(now.year + 1, 12, 31),
+      helpText: 'ابحث بيوم معين',
+      cancelText: 'إلغاء',
+      confirmText: 'بحث',
+    );
+    if (picked != null && mounted) setState(() => _filesDay = picked);
+  }
+
+  /// كارت مستند سكانر في نتايج بحث "ملفاتي" (بيظهر بس وقت البحث).
+  Widget _scanDocCard(ScanDoc d) {
+    final first = d.pages.isEmpty ? null : d.pages.first.path;
+    final t = DateTime.fromMillisecondsSinceEpoch(d.updated);
+    void open() => _open(ScanDocScreen(docId: d.id, session: widget.session));
+    return Card(
+      key: ValueKey('scan:${d.id}'),
+      shape: kCardShape,
+      child: ListTile(
+        leading: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: first != null && File(first).existsSync()
+              ? Image.file(File(first),
+                  width: 48, height: 48, fit: BoxFit.cover, cacheWidth: 150)
+              : const SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Icon(Icons.document_scanner_rounded, size: 32)),
+        ),
+        title: Text(d.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text('سكانر · ${d.pages.length} صفحة - ${_when(t)}'),
+        onTap: busy ? null : open,
+        trailing: _editMark(busy ? null : open),
       ),
     );
   }
@@ -10318,6 +10834,63 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           ),
         ),
         ];
+        final searching = _filesQ.trim().isNotEmpty || _filesDay != null;
+        final hasFiles = draft.isNotEmpty ||
+            pf != null ||
+            bi != null ||
+            saved.isNotEmpty ||
+            scanCount > 0 ||
+            savedB.isNotEmpty ||
+            savedR.isNotEmpty ||
+            trashN > 0;
+        final showBatch = bi != null &&
+            _matchFile('الباتش ${s.batchName}.jpg باتش',
+                _datesOf([_fileDateOf(bi), batchSentAt]));
+        final showDraft = draft.isNotEmpty &&
+            _matchFile('إيصالات الدفع ايصالات',
+                _datesOf([receiptsSentAt, ...draft.map(_fileDateOf)]));
+        final showPdf = pf != null &&
+            _matchFile(pf.file.path.split('/').last,
+                _datesOf([pf.time, receiptsSentAt]));
+        final shownSessions = [
+          for (final e in _savedOrder())
+            if (_matchFile(_sessionName(e.$1 ? savedB[e.$2] : savedR[e.$2], e.$1),
+                _sessionDates(e.$1 ? savedB[e.$2] : savedR[e.$2], e.$1)))
+              e
+        ];
+        final shownScanDocs = searching
+            ? [
+                for (final d in scanDocs)
+                  if (_matchFile(
+                      'سكانر ${d.name}',
+                      _datesOf([
+                        DateTime.fromMillisecondsSinceEpoch(d.updated),
+                        DateTime.fromMillisecondsSinceEpoch(d.created),
+                      ])))
+                    d
+              ]
+            : const <ScanDoc>[];
+        final shownSaved = [
+          for (final sp in saved)
+            if (_matchFile('${_savedKind(sp)} ${sp.split('/').last}',
+                _datesOf([_fileDateOf(sp)])))
+              sp
+        ];
+        final hasSearchable = draft.isNotEmpty ||
+            pf != null ||
+            bi != null ||
+            saved.isNotEmpty ||
+            scanCount > 0 ||
+            savedB.isNotEmpty ||
+            savedR.isNotEmpty;
+        final shownCount = (showBatch ? 1 : 0) +
+            (showDraft ? 1 : 0) +
+            (showPdf ? 1 : 0) +
+            shownSessions.length +
+            shownScanDocs.length +
+            shownSaved.length +
+            (!searching && scanCount > 0 ? 1 : 0) +
+            (!searching && trashN > 0 ? 1 : 0);
         final files = <Widget>[
         const SizedBox(height: 24),
         Row(children: [
@@ -10330,9 +10903,66 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             onPressed: busy ? null : _pickFileForEdit,
           ),
         ]),
-        if (draft.isNotEmpty || pf != null || bi != null || saved.isNotEmpty || scanCount > 0 || savedB.isNotEmpty || savedR.isNotEmpty || trashN > 0) ...[
+        if (hasSearchable) ...[
           const SizedBox(height: 8),
-          if (bi != null)
+          Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _filesSearchCtrl,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: 'ابحث بالاسم أو التاريخ',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: _filesQ.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'مسح البحث',
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => setState(() {
+                                _filesSearchCtrl.clear();
+                                _filesQ = '';
+                              })),
+                  filled: true,
+                  fillColor:
+                      Theme.of(context).colorScheme.surfaceContainerHighest,
+                  isDense: true,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none),
+                ),
+                onChanged: (v) => setState(() => _filesQ = v),
+              ),
+            ),
+            IconButton(
+              tooltip: 'بحث بيوم معين',
+              icon: Icon(Icons.calendar_month_rounded,
+                  color: _filesDay == null ? null : kAccent),
+              onPressed: _pickFilesDay,
+            ),
+          ]),
+          if (_filesDay != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: InputChip(
+                  avatar: const Icon(Icons.calendar_month_rounded, size: 18),
+                  label: Text(
+                      'يوم ${_filesDay!.day}/${_filesDay!.month}/${_filesDay!.year}'),
+                  onDeleted: () => setState(() => _filesDay = null),
+                ),
+              ),
+            ),
+          if (searching)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text('نتايج البحث: $shownCount',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            ),
+        ],
+        if (hasFiles) ...[
+          const SizedBox(height: 8),
+          if (showBatch)
             Card(
       shape: kCardShape,
               child: ListTile(
@@ -10359,7 +10989,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 ]),
               ),
             ),
-          if (draft.isNotEmpty)
+          if (showDraft)
             Card(
       shape: kCardShape,
               child: ListTile(
@@ -10382,7 +11012,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 ]),
               ),
             ),
-          if (pf != null)
+          if (showPdf)
             Card(
       shape: kCardShape,
               child: ListTile(
@@ -10404,8 +11034,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 ]),
               ),
             ),
-          for (final e in _savedOrder()) _sessionCard(e.$1 ? savedB[e.$2] : savedR[e.$2], e.$1, e.$2),
-          if (scanCount > 0)
+          for (final e in shownSessions) _sessionCard(e.$1 ? savedB[e.$2] : savedR[e.$2], e.$1, e.$2),
+          if (!searching && scanCount > 0)
             Card(
               shape: kCardShape,
               child: ListTile(
@@ -10424,8 +11054,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                       }),
               ),
             ),
-          for (final sp in saved) _savedCard(sp),
-          if (trashN > 0)
+          for (final d in shownScanDocs) _scanDocCard(d),
+          for (final sp in shownSaved) _savedCard(sp),
+          if (!searching && trashN > 0)
             Card(
               key: const ValueKey('trashCard'),
               shape: kCardShape,
@@ -10439,6 +11070,25 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 },
               ),
             ),
+        ],
+        if (searching && shownCount == 0) ...[
+          const SizedBox(height: 16),
+          Card(
+            shape: kCardShape,
+            child: ListTile(
+              leading: const Icon(Icons.search_off_rounded),
+              title: const Text('مفيش ملفات مطابقة للبحث'),
+              subtitle: const Text('جرّب اسم أو تاريخ تاني، أو امسح البحث'),
+              trailing: TextButton(
+                onPressed: () => setState(() {
+                  _filesSearchCtrl.clear();
+                  _filesQ = '';
+                  _filesDay = null;
+                }),
+                child: const Text('مسح البحث'),
+              ),
+            ),
+          ),
         ],
         const SizedBox(height: 24),
         Center(
@@ -11162,6 +11812,11 @@ class _BatchScreenState extends State<BatchScreen> {
   Future<bool> _ingest(String src) async {
     setState(() => busy = true);
     try {
+      if (!await confirmImageNotDuplicate(
+          context, src, [?img, ...parts],
+          where: 'الباتش الحالي')) {
+        return false;
+      }
       final path = await persistImage(
           src, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
           filter: ScanFilter.adaptive, applyNow: false,
@@ -11184,6 +11839,11 @@ class _BatchScreenState extends State<BatchScreen> {
   /// ولا فحص الجودة قبل شاشة التعديل (دول بيتعملوا بعد ما الموظف يخلّص التعديل).
   Future<String?> _ingestQuick(String src, {bool keepOriginal = false}) async {
     try {
+      if (!await confirmImageNotDuplicate(
+          context, src, [?img, ...parts],
+          where: 'الباتش الحالي')) {
+        return null;
+      }
       final path = await persistImage(
           src, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
           filter: ScanFilter.adaptive, applyNow: false, keepOriginal: keepOriginal,
@@ -11476,6 +12136,11 @@ class _BatchScreenState extends State<BatchScreen> {
                 title: 'باتش تاني',
                 single: true,
                 onShot: (p) async {
+                  if (!await confirmImageNotDuplicate(context, p,
+                      parts.isNotEmpty ? parts : [?img],
+                      where: 'الباتشات اللي في الصورة')) {
+                    return null;
+                  }
                   shot = await _persistPart(p);
                   return shot == null ? null : const A2RCamState(close: true);
                 },
@@ -11505,6 +12170,12 @@ class _BatchScreenState extends State<BatchScreen> {
         }
         if (x == null || !mounted) return null;
         raw = x.path;
+      }
+      if (!mounted) return null;
+      if (!await confirmImageNotDuplicate(
+          context, raw, parts.isNotEmpty ? parts : [?img],
+          where: 'الباتشات اللي في الصورة')) {
+        return null;
       }
       final saved = await _persistPart(raw, keepOriginal: keepOrig);
       if (saved == null || !mounted) return null;
@@ -11771,6 +12442,12 @@ class _BatchScreenState extends State<BatchScreen> {
       await clearPickTarget();
     }
     if (x == null || !mounted) return;
+    if (!await confirmImageNotDuplicate(
+        context, x.path, [?img, ...parts],
+        where: 'الباتش الحالي')) {
+      if (mounted) snack(context, 'اتلغى الحفظ عشان الصورة مكررة');
+      return;
+    }
     setState(() => busy = true);
     try {
       final path = await persistImage(
@@ -17834,6 +18511,12 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       final d = await Store.dir();
       tmp = '${d.path}/idcard_${DateTime.now().microsecondsSinceEpoch}.png';
       await File(tmp).writeAsBytes(bytes, flush: true);
+      if (!mounted) return;
+      if (!await confirmImageNotDuplicate(context, tmp, imgs,
+          where: 'ملف الإيصالات ده')) {
+        if (mounted) snack(context, 'اتلغى الحفظ عشان الصورة مكررة');
+        return;
+      }
       final saved = await persistImage(tmp, 'r_${DateTime.now().microsecondsSinceEpoch}.jpg',
           filter: ScanFilter.original, applyNow: false, profile: ImageQualityProfile.receipts);
       await Store.addToDraft(saved);
@@ -18284,6 +18967,13 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   Future<A2RCamState?> _fastSave(String src, List<Offset>? quad) async {
     String? saved;
     try {
+      if (!await confirmImageNotDuplicate(context, src, imgs,
+          where: 'ملف الإيصالات ده')) {
+        return A2RCamState(
+            count: imgs.length,
+            thumb: imgs.isEmpty ? null : imgs.last,
+            warning: 'الصورة مكررة، متتحفظتش');
+      }
       saved = await persistImage(src, 'r_${DateTime.now().microsecondsSinceEpoch}.jpg',
           filter: ScanFilter.original, applyNow: false, profile: ImageQualityProfile.receipts);
       var path = saved;
@@ -18421,6 +19111,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       }
     }
     if (raw == null || !mounted) return null;
+    if (!await confirmImageNotDuplicate(context, raw, imgs,
+        where: 'ملف الإيصالات ده')) {
+      return null;
+    }
     final saved = await persistImage(
         raw, 'r_${DateTime.now().microsecondsSinceEpoch}.jpg',
         filter: enhanced ? ScanFilter.original : filter,
@@ -18519,16 +19213,31 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     setState(() => busy = true);
     try {
       final pages = await OpenedFiles.pdfPagesToReceiptImages([pdf]);
+      final accepted = <String>[];
+      var skippedDup = 0;
       for (final pg in pages) {
+        if (!mounted) break;
+        if (!await confirmImageNotDuplicate(
+            context, pg, [...imgs, ...accepted],
+            where: 'ملف الإيصالات ده')) {
+          skippedDup++;
+          await Store.archivePath(pg); // المكررة متضيعش: في "ملفاتي"
+          continue;
+        }
         await Store.addToDraft(pg);
+        accepted.add(pg);
       }
       if (!mounted) return;
       setState(() {
-        imgs.addAll(pages);
-        noTags.addAll(pages); // صفحات الملف زي ما هي: من غير ورقة لحد ما يضيفها بنفسه
+        imgs.addAll(accepted);
+        noTags.addAll(accepted); // صفحات الملف زي ما هي: من غير ورقة لحد ما يضيفها بنفسه
         built = null;
       });
-      snack(context, 'اتضافت ${pages.length} صفحة من ملف PDF على الملف ده');
+      snack(
+          context,
+          skippedDup > 0
+              ? 'اتضافت ${accepted.length} صفحة، واتلغى حفظ $skippedDup صفحة مكررة (في "ملفاتي")'
+              : 'اتضافت ${accepted.length} صفحة من ملف PDF على الملف ده');
     } catch (e) {
       if (mounted) snack(context, 'تعذر فتح ملف PDF: ${errText(e)} (الملف في «ملفاتي»)');
     } finally {
@@ -18540,8 +19249,14 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       {bool quick = false, bool keepOriginal = false, bool preEnhanced = false}) async {
     setState(() => busy = true);
     var added = 0;
+    var skippedDup = 0;
     try {
       for (final p in r) {
+        if (!await confirmImageNotDuplicate(context, p, imgs,
+            where: 'ملف الإيصالات ده')) {
+          skippedDup++;
+          continue;
+        }
         final saved = await persistImage(
             p, 'r_${DateTime.now().microsecondsSinceEpoch}.jpg',
             filter: preEnhanced ? ScanFilter.original : filter,
@@ -18564,7 +19279,11 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
-    if (added > 0 && mounted && r.length > 1) snack(context, 'اتضاف $added إيصال');
+    if (skippedDup > 0 && mounted) {
+      snack(context, 'اتلغى حفظ $skippedDup صورة مكررة');
+    } else if (added > 0 && mounted && r.length > 1) {
+      snack(context, 'اتضاف $added إيصال');
+    }
   }
 
   /// مسح مع "تراجع": الملف بيتمسح فعلاً بعد ما الرسالة تختفي من غير ما تضغط تراجع.
@@ -20840,17 +21559,31 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
         got = got.sublist(0, _room);
       }
       final start = pages.length;
+      var addedPages = 0;
+      var skippedDup = 0;
       for (final x in got) {
+        if (!mounted) break;
+        if (!await confirmImageNotDuplicate(
+            context, x, [for (final pg in doc!.pages) pg.path],
+            where: 'المستند ده', exactOnly: doc!.isCard)) {
+          skippedDup++;
+          await Store.archivePath(x); // المكررة متضيعش: في "ملفاتي"
+          continue;
+        }
         doc!.pages.add(ScanPage(x));
+        addedPages++;
       }
       await _persist();
       if (!mounted) return;
       setState(() {});
       _goto(start);
-      snack(context,
-          extra > 0
-              ? 'اتضافت ${got.length} صفحة، والباقي ($extra) في «ملفاتي» (الحد $kScanMaxPages)'
-              : 'اتضافت ${got.length} صفحة من الملف');
+      snack(
+          context,
+          skippedDup > 0
+              ? 'اتضافت $addedPages صفحة، واتلغى حفظ $skippedDup صفحة مكررة (في "ملفاتي")'
+              : extra > 0
+                  ? 'اتضافت $addedPages صفحة، والباقي ($extra) في «ملفاتي» (الحد $kScanMaxPages)'
+                  : 'اتضافت $addedPages صفحة من الملف');
     } catch (e) {
       if (mounted) snack(context, 'تعذر فتح الملف: ${errText(e)} (الملف في «ملفاتي»)');
     } finally {
@@ -20963,10 +21696,22 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
       {bool manual = false, bool enhanced = false, int? replaceAt}) async {
     final start = replaceAt ?? pages.length;
     var n = 0;
+    var skippedDup = 0;
+    final replacePath =
+        (replaceAt != null && replaceAt < pages.length) ? pages[replaceAt].path : null;
     _setBusy(true, 'بنحفظ الصفحات...');
     try {
       for (final g in got) {
         if (replaceAt == null && _room <= 0) break;
+        if (!await confirmImageNotDuplicate(
+            context,
+            g,
+            [for (final pg in pages) if (pg.path != replacePath) pg.path],
+            where: 'المستند ده',
+            exactOnly: doc!.isCard)) {
+          skippedDup++;
+          continue;
+        }
         final saved = await _persistShot(g);
         if (enhanced) await Store.setEnhanced(saved, true);
         if (!manual && !enhanced && sel != ScanFilter.original) {
@@ -20980,9 +21725,15 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     } finally {
       _setBusy(false);
     }
-    if (n == 0 || !mounted) return;
+    if (!mounted) return;
+    if (skippedDup > 0) {
+      snack(context, 'اتلغى حفظ $skippedDup صفحة مكررة');
+    }
+    if (n == 0) return;
     setState(() {});
-    if (got.length > n) snack(context, 'اتضاف $n بس: الحد $kScanMaxPages صفحة');
+    if (got.length > n + skippedDup) {
+      snack(context, 'اتضاف $n بس: الحد $kScanMaxPages صفحة');
+    }
     _goto(start);
     if (manual) {
       for (var i = start; i < start + n && i < pages.length; i++) {
@@ -21070,6 +21821,17 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
       return null;
     }
     try {
+      if (!await confirmImageNotDuplicate(
+          context,
+          p,
+          [
+            for (var i = 0; i < pages.length; i++)
+              if (i != replaceAt) pages[i].path
+          ],
+          where: 'المستند ده',
+          exactOnly: doc!.isCard)) {
+        return null;
+      }
       final turns = gShotTurns.remove(p) ?? 0;
       final saved = await _persistShot(p);
       if (turns != 0 || sel != ScanFilter.original) {
@@ -21094,6 +21856,14 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     }
     String? saved;
     try {
+      if (!await confirmImageNotDuplicate(
+          context, src, [for (final pg in pages) pg.path],
+          where: 'المستند ده', exactOnly: doc!.isCard)) {
+        return A2RCamState(
+            count: pages.length,
+            thumb: pages.isEmpty ? null : pages.last.path,
+            warning: 'الصورة مكررة، متتحفظتش');
+      }
       final turns = gShotTurns.remove(src) ?? 0;
       saved = await _persistShot(src);
       var path = saved;
@@ -21486,6 +22256,11 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
       enhanced = _lastScanEnhanced && !_lastScanManual;
     }
     if (raw == null || !mounted) return null;
+    if (!await confirmImageNotDuplicate(
+        context, raw, [for (final pg in pages) pg.path],
+        where: 'المستند ده', exactOnly: doc!.isCard)) {
+      return null;
+    }
     final saved = await _persistShot(raw);
     if (enhanced) await Store.setEnhanced(saved, true);
     if (!mounted) {
