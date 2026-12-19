@@ -196,6 +196,9 @@ jobs:
               private val pendingOpened = mutableListOf<Map<String, Any?>>()
               private var pickResult: MethodChannel.Result? = null
               private var createResult: MethodChannel.Result? = null
+              private var pickSameResult: MethodChannel.Result? = null
+              private var pickSameOrigUri: Uri? = null
+              private var pickSameOrigName: String = ""
 
               override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
                   super.configureFlutterEngine(flutterEngine)
@@ -312,6 +315,45 @@ jobs:
                                   }
                               }
                           }
+                          "pickSameFile" -> {
+                              if (pickSameResult != null) {
+                                  result.error("busy", "في اختيار ملف شغال", null)
+                              } else {
+                                  val args = call.arguments as? Map<*, *>
+                                  pickSameOrigUri = Uri.parse((args?.get("uri") as? String) ?: "")
+                                  pickSameOrigName = (args?.get("name") as? String) ?: ""
+                                  pickSameResult = result
+                                  // اختيار نفس الملف الأصلي مرة واحدة بإذن كتابة ثابت، لما
+                                  // العنوان اللي وصل من تطبيق تاني يكون قراية بس
+                                  val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                  i.addCategory(Intent.CATEGORY_OPENABLE)
+                                  val mime = (args?.get("mime") as? String) ?: ""
+                                  if (mime.isNotEmpty()) {
+                                      i.type = mime
+                                  } else {
+                                      i.type = "*/*"
+                                      i.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "application/pdf"))
+                                  }
+                                  // نفتح المختار عند نفس الملف لو عنوانه عنوان مستند نظام
+                                  try {
+                                      val orig = pickSameOrigUri
+                                      if (orig != null && android.provider.DocumentsContract.isDocumentUri(this@MainActivity, orig)) {
+                                          i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, orig)
+                                      }
+                                  } catch (e: Exception) {
+                                  }
+                                  i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                      Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                      Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                                  try {
+                                      startActivityForResult(i, 4103)
+                                  } catch (e: Exception) {
+                                      pickSameResult = null
+                                      pickSameOrigUri = null
+                                      result.error("no_picker", e.message, null)
+                                  }
+                              }
+                          }
                           "canWrite" -> {
                               val uri = Uri.parse((call.arguments as? Map<*, *>)?.get("uri") as? String ?: "")
                               result.success(canWriteUri(uri))
@@ -329,8 +371,19 @@ jobs:
                                           o.flush()
                                       }
                                       mapOf<String, Any?>("ok" to true)
+                                  } catch (e: SecurityException) {
+                                      mapOf<String, Any?>("ok" to false, "code" to "permission",
+                                          "error" to (e.message ?: "مفيش إذن كتابة على الملف"))
+                                  } catch (e: java.io.FileNotFoundException) {
+                                      val msg = e.message ?: ""
+                                      val perm = msg.contains("Permission denied", true) ||
+                                          msg.contains("EACCES", true)
+                                      mapOf<String, Any?>("ok" to false,
+                                          "code" to if (perm) "permission" else "error",
+                                          "error" to msg.ifEmpty { e.javaClass.simpleName })
                                   } catch (e: Exception) {
-                                      mapOf<String, Any?>("ok" to false, "error" to (e.message ?: e.javaClass.simpleName))
+                                      mapOf<String, Any?>("ok" to false, "code" to "error",
+                                          "error" to (e.message ?: e.javaClass.simpleName))
                                   }
                                   runOnUiThread { result.success(r) }
                               }.start()
@@ -482,6 +535,41 @@ jobs:
                           "uri" to uri.toString(),
                           "name" to displayName(uri),
                           "mime" to (contentResolver.getType(uri) ?: "")))
+                  } else if (requestCode == 4103) {
+                      val r = pickSameResult
+                      pickSameResult = null
+                      val orig = pickSameOrigUri
+                      pickSameOrigUri = null
+                      val origName = pickSameOrigName
+                      pickSameOrigName = ""
+                      if (r == null) return
+                      val uri = data?.data
+                      if (resultCode != RESULT_OK || uri == null) {
+                          r.success(mapOf("status" to "cancelled"))
+                          return
+                      }
+                      // إذن قراية+كتابة ثابت على الملف المختار عشان الحفظ الجاي مباشر
+                      takePersistable(uri, (data?.flags ?: 0) or
+                          Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                          Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                          Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                      val pickedName = displayName(uri)
+                      val pickedMime = contentResolver.getType(uri) ?: ""
+                      if (orig == null || !isSameDocument(orig, origName, uri)) {
+                          // ملف تاني: منكتبش فوقه، ونسيب إذنه الثابت
+                          releasePersistable(uri)
+                          r.success(mapOf("status" to "different",
+                              "name" to pickedName, "mime" to pickedMime))
+                          return
+                      }
+                      if (!canWriteUri(uri)) {
+                          releasePersistable(uri)
+                          r.success(mapOf("status" to "notWritable",
+                              "name" to pickedName, "mime" to pickedMime))
+                          return
+                      }
+                      r.success(mapOf("status" to "ok", "uri" to uri.toString(),
+                          "name" to pickedName, "mime" to pickedMime))
                   }
               }
 
@@ -601,6 +689,100 @@ jobs:
                   }
               }
 
+              private fun releasePersistable(uri: Uri) {
+                  try {
+                      contentResolver.releasePersistableUriPermission(uri,
+                          Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                              Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              // اسم الملف وحجمه من عنوانه (الحجم -1 لو مش معروف)
+              private fun docMeta(uri: Uri): Pair<String, Long> {
+                  var name = ""
+                  var size = -1L
+                  try {
+                      contentResolver.query(uri,
+                          arrayOf(android.provider.OpenableColumns.DISPLAY_NAME,
+                              android.provider.OpenableColumns.SIZE),
+                          null, null, null)?.use { c ->
+                          if (c.moveToFirst()) {
+                              val ni = c.getColumnIndex(
+                                  android.provider.OpenableColumns.DISPLAY_NAME)
+                              val si = c.getColumnIndex(
+                                  android.provider.OpenableColumns.SIZE)
+                              if (ni >= 0) name = c.getString(ni) ?: ""
+                              if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
+                          }
+                      }
+                  } catch (e: Exception) {
+                  }
+                  return Pair(name, size)
+              }
+
+              private fun documentIdOf(uri: Uri): String? {
+                  return try {
+                      android.provider.DocumentsContract.getDocumentId(uri)
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              // المسار الحقيقي لو قدرنا نعرفه من معرّف المستند أو عمود _data
+              private fun realPathOf(uri: Uri): String? {
+                  if (uri.scheme == "file") return uri.path
+                  val docId = documentIdOf(uri)
+                  if (docId != null && docId.contains(':')) {
+                      val type = docId.substringBefore(':')
+                      val rest = docId.substringAfter(':')
+                      when {
+                          type == "primary" -> return "/storage/emulated/0/" + rest
+                          type == "home" -> return "/storage/emulated/0/Documents/" + rest
+                          type == "raw" -> return rest
+                          type.contains('-') -> return "/storage/" + type + "/" + rest
+                      }
+                  }
+                  try {
+                      contentResolver.query(uri, arrayOf("_data"), null, null, null)?.use { c ->
+                          if (c.moveToFirst() && !c.isNull(0)) {
+                              val p = c.getString(0)
+                              if (!p.isNullOrEmpty()) return p
+                          }
+                      }
+                  } catch (e: Exception) {
+                  }
+                  return null
+              }
+
+              // هل الملف المختار هو نفسه الأصلي؟ عنوان أو معرّف مستند أو مسار
+              // حقيقي متطابق = نفسه، ومسارين معروفين مختلفين = ملف تاني أكيد.
+              // غير كده لازم الاسم والحجم يطابقوا الأصلي، وأي اختلاف يمنع الكتابة.
+              private fun isSameDocument(orig: Uri, origNameFallback: String, picked: Uri): Boolean {
+                  if (orig == picked) return true
+                  val origDoc = documentIdOf(orig)
+                  val pickedDoc = documentIdOf(picked)
+                  if (origDoc != null && pickedDoc != null && origDoc == pickedDoc &&
+                      (orig.authority == picked.authority || origDoc.contains(':'))) return true
+                  val origPath = realPathOf(orig)
+                  val pickedPath = realPathOf(picked)
+                  if (origPath != null && pickedPath != null) {
+                      return origPath.equals(pickedPath, ignoreCase = true)
+                  }
+                  val (origName0, origSize) = docMeta(orig)
+                  val origName = if (origName0.isNotEmpty()) origName0 else origNameFallback
+                  val (pickedName, pickedSize) = docMeta(picked)
+                  if (origName.isEmpty() || pickedName.isEmpty()) return false
+                  val sameName = origName.equals(pickedName, ignoreCase = true) ||
+                      (!origName.contains('.') &&
+                          pickedName.startsWith(origName + ".", ignoreCase = true)) ||
+                      (!pickedName.contains('.') &&
+                          origName.startsWith(pickedName + ".", ignoreCase = true))
+                  if (!sameName) return false
+                  if (origSize > 0 && pickedSize > 0 && origSize != pickedSize) return false
+                  return true
+              }
+
               // صفحات الـ PDF صور JPEG (PdfRenderer) بنفس شكل الصفحة، من غير إضافة عليها
               private fun renderPdfPages(path: String, outDir: String): List<String> {
                   val dir = java.io.File(outDir)
@@ -670,7 +852,7 @@ jobs:
           }
           """.replace('PKG', pkg)
           open(p, 'w', encoding='utf-8').write(code)
-          assert '"a2r/cam_hw"' in code and '"a2r/tilt"' in code and '"a2r/update"' in code and '"a2r/open_files"' in code
+          assert '"a2r/cam_hw"' in code and '"a2r/tilt"' in code and '"a2r/update"' in code and '"a2r/open_files"' in code and '"pickSameFile"' in code and 'FLAG_GRANT_WRITE_URI_PERMISSION' in code and 'FLAG_GRANT_PERSISTABLE_URI_PERMISSION' in code
           print(p, pkg)
           PY
 
