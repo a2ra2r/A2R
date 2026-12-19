@@ -281,7 +281,9 @@ jobs:
                               } else {
                                   pickResult = result
                                   val pdfOnly = (call.arguments as? Map<*, *>)?.get("pdfOnly") as? Boolean ?: false
-                                  val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                  // اختيار التطبيقات (كل متصفحات الملفات والصور على الجهاز)
+                                  // مش مختار مستندات النظام اللي اختياراته قليلة
+                                  val i = Intent(Intent.ACTION_GET_CONTENT)
                                   i.addCategory(Intent.CATEGORY_OPENABLE)
                                   if (pdfOnly) {
                                       i.type = "application/pdf"
@@ -293,7 +295,7 @@ jobs:
                                       Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                                       Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                                   try {
-                                      startActivityForResult(i, 4101)
+                                      startActivityForResult(Intent.createChooser(i, "افتح ملف"), 4101)
                                   } catch (e: Exception) {
                                       pickResult = null
                                       result.error("no_picker", e.message, null)
