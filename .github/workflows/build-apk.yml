@@ -1578,9 +1578,9 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             /usr/local/lib/android/sdk/ndk
-          key: gradle-ndk-v2-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
+          key: gradle-ndk-v3-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
           restore-keys: |
-            gradle-ndk-v2-${{ runner.os }}-
+            gradle-ndk-v3-${{ runner.os }}-
 
       - name: Build APK
         env:
