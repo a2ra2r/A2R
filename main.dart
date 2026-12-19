@@ -9245,7 +9245,7 @@ class ExternalSave {
       if (picked.status == 'different') {
         title = 'ده مش نفس الملف الأصلي';
         body =
-            'الملف اللي اخترته${picked.name.isEmpty ? '' : ' «${picked.name}»'} مش مطابق للأصلي «${o.name}» (الاسم أو الحجم مختلف)، فمحفظناش عليه ولا على الأصلي. اختار نفس الملف «${o.name}» بالظبط، أو اعمل ملف جديد بالتعديل.';
+            'الملف اللي اخترته${picked.name.isEmpty ? '' : ' «${picked.name}»'} مش مطابق للأصلي «${o.name}»، فمحفظناش عليه ولا على الأصلي. اختار نفس الملف «${o.name}» بالظبط، أو اعمل ملف جديد بالتعديل.';
         continue;
       }
       if (picked.status != 'ok' || picked.uri.isEmpty) {
