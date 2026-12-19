@@ -9814,6 +9814,368 @@ class ExternalSave {
   }
 }
 
+
+// =====================================================================
+//  التراجع العام: لقطات حالة الشاشة (ملفات + إعدادات) خطوة خطوة
+// =====================================================================
+
+/// تاريخ تراجع/إعادة عام: كل خطوة بصمتها، والدوسة بترجع خطوة واحدة.
+/// تعديل جديد بعد التراجع بيلغي الإعادة (زي أي محرر).
+class A2RUndoHistory<T> {
+  A2RUndoHistory(this.fpOf, {this.cap = 15});
+  final String Function(T) fpOf;
+  final int cap;
+  final List<T> _s = [];
+  int _i = -1;
+  T? get current => _i >= 0 && _i < _s.length ? _s[_i] : null;
+  bool get canUndo => _i > 0;
+  bool get canRedo => _i >= 0 && _i < _s.length - 1;
+  int get length => _s.length;
+
+  /// بيضيف خطوة لو بصمتها مختلفة عن الحالية. true = اتضافت فعلاً.
+  bool push(T v) {
+    final cur = current;
+    if (cur != null && fpOf(cur) == fpOf(v)) return false;
+    _s.removeRange(_i + 1, _s.length);
+    _s.add(v);
+    while (_s.length > cap) {
+      _s.removeAt(0);
+    }
+    _i = _s.length - 1;
+    return true;
+  }
+
+  T? undo() {
+    if (!canUndo) return null;
+    _i--;
+    return _s[_i];
+  }
+
+  T? redo() {
+    if (!canRedo) return null;
+    _i++;
+    return _s[_i];
+  }
+}
+
+/// لقطة حالة شاشة: نسخ من الملفات (في كاش التراجع) + قيم الإعدادات
+/// المرتبطة بيها، عشان الرجوع يبقى لنفس الحالة بالظبط (نفس المسارات
+/// ونفس وقت تعديل الملفات، فبصمة «اتعدّل ولسه متحفظش» ترجع زي الأصل
+/// وشريط الحفظ يختفي لو رجعنا للحالة الأصلية).
+class UndoSnap {
+  final String fp;
+  final Map<String, Object?> prefs; // قيمة null = المفتاح مكانش موجود
+  final Map<String, String> files; // المسار الأصلي -> نسخة الكاش
+  final Map<String, int> mtimes; // المسار الأصلي -> وقت تعديله وقت اللقطة
+  final Map<String, String> extra;
+  const UndoSnap(this.fp, this.prefs, this.files, this.mtimes,
+      [this.extra = const {}]);
+}
+
+/// مراقب تراجع لشاشة واحدة: بيلقط الحالة أول ما تجهز (الأساس)، وبعد
+/// كل تعديل يستقر بيلقط خطوة جديدة. التراجع/الإعادة بيرجّعوا اللقطة
+/// والشاشة تعيد تحميل حالتها منها. مفيش لقط أثناء عملية شغالة (busy)
+/// عشان منلقطش حالة في النص.
+class ScreenUndo {
+  ScreenUndo({
+    required this.fingerprint,
+    required this.capture,
+    required this.restore,
+    required this.isBusy,
+    required this.onChanged,
+    this.onError,
+  });
+  final Future<String> Function() fingerprint;
+  final Future<UndoSnap> Function(String fp) capture;
+  final Future<void> Function(UndoSnap snap) restore;
+  final bool Function() isBusy;
+  final void Function() onChanged;
+  final void Function(String msg)? onError;
+
+  final _hist = A2RUndoHistory<UndoSnap>((s) => s.fp);
+  bool _working = false;
+  String? _pendingFp;
+  Timer? _deb;
+
+  bool get canUndo => _hist.canUndo || _pendingFp != null;
+  bool get canRedo => _hist.canRedo && _pendingFp == null;
+  bool get working => _working;
+
+  void dispose() => _deb?.cancel();
+
+  /// بتتنادى دورياً من الشاشة (مع فحص الحفظ الخارجي). أول حالة مستقرة
+  /// هي الأساس، وأي تغيير بعدها بيتلقط بعد ما يستقر لحظة.
+  Future<void> tick() async {
+    if (_working || isBusy()) return;
+    try {
+      final fp = await fingerprint();
+      if (fp == _hist.current?.fp) {
+        if (_pendingFp != null) {
+          _pendingFp = null;
+          onChanged();
+        }
+        return;
+      }
+      if (_hist.current == null) {
+        await _push(fp); // الأساس: حالة الفتح
+        return;
+      }
+      if (_pendingFp == fp) return;
+      _pendingFp = fp;
+      onChanged(); // زرار التراجع ينوّر على طول
+      _deb?.cancel();
+      _deb = Timer(const Duration(milliseconds: 800), () async {
+        if (_working || isBusy()) return;
+        try {
+          final fp2 = await fingerprint();
+          if (fp2 != _hist.current?.fp) await _push(fp2);
+        } catch (e, st) {
+          AppLog.e('undo.tick', e, st);
+        } finally {
+          _pendingFp = null;
+          onChanged();
+        }
+      });
+    } catch (e, st) {
+      AppLog.e('undo.tick', e, st);
+    }
+  }
+
+  /// لقطة متأكدة: لو الحالة اتغيّرت وهي بتتلقط (تعديل سريع ورا
+  /// تعديل) بنعيد اللقط على الحالة الجديدة، عشان مفيش خطوة تتسجل
+  /// بمحتوى حالة تانية والتراجع يبان إنه معملش حاجة.
+  Future<UndoSnap> _captureStable(String fp) async {
+    var cur = fp;
+    UndoSnap? snap;
+    for (var i = 0; i < 3; i++) {
+      snap = await capture(cur);
+      final fp2 = await fingerprint();
+      if (fp2 == cur) return snap;
+      cur = fp2;
+    }
+    final s = snap!;
+    return UndoSnap(cur, s.prefs, s.files, s.mtimes, s.extra);
+  }
+
+  Future<void> _push(String fp) async {
+    _working = true;
+    try {
+      final snap = await _captureStable(fp);
+      if (_hist.push(snap)) onChanged();
+    } finally {
+      _working = false;
+    }
+  }
+
+  /// قبل التراجع/الإعادة: لو في تعديل لسه متلقطش بنلقطه الأول، عشان
+  /// الإعادة ترجّعه زي ما هو ومفيش تعديل يضيع.
+  Future<void> _capturePending() async {
+    final fp = await fingerprint();
+    if (fp != _hist.current?.fp) {
+      final snap = await _captureStable(fp);
+      _hist.push(snap);
+    }
+    _pendingFp = null;
+  }
+
+  Future<void> undo() async {
+    if (_working || isBusy()) return;
+    _deb?.cancel();
+    _working = true;
+    try {
+      await _capturePending();
+      final target = _hist.undo();
+      if (target == null) return;
+      try {
+        await restore(target);
+      } catch (e, st) {
+        _hist.redo(); // الرجوع فشل: نفضل على الخطوة الحالية
+        AppLog.e('undo.restore', e, st);
+        onError?.call('تعذر التراجع: ${errText(e)}');
+        return;
+      }
+      HapticFeedback.selectionClick();
+      onChanged();
+    } catch (e, st) {
+      AppLog.e('undo.undo', e, st);
+      onError?.call('تعذر التراجع: ${errText(e)}');
+    } finally {
+      _working = false;
+      onChanged();
+    }
+  }
+
+  Future<void> redo() async {
+    if (_working || isBusy()) return;
+    _deb?.cancel();
+    _working = true;
+    try {
+      await _capturePending(); // تعديل جديد بعد تراجع بيلغي الإعادة
+      final target = _hist.redo();
+      if (target == null) return;
+      try {
+        await restore(target);
+      } catch (e, st) {
+        _hist.undo();
+        AppLog.e('undo.restore', e, st);
+        onError?.call('تعذرت الإعادة: ${errText(e)}');
+        return;
+      }
+      HapticFeedback.selectionClick();
+      onChanged();
+    } catch (e, st) {
+      AppLog.e('undo.redo', e, st);
+      onError?.call('تعذرت الإعادة: ${errText(e)}');
+    } finally {
+      _working = false;
+      onChanged();
+    }
+  }
+
+  static bool _pruned = false;
+
+  static Future<Directory> _cacheDir() async {
+    final d = Directory('${(await Store.dir()).path}/undo_cache');
+    if (!await d.exists()) await d.create(recursive: true);
+    if (!_pruned) {
+      _pruned = true;
+      // كاش التراجع بتاع جلسات قديمة بيتمسح بعد ٣ أيام (التراجع نفسه
+      // عايش في الذاكرة طول ما الشاشة مفتوحة بس)
+      try {
+        final cutoff = DateTime.now().subtract(const Duration(days: 3));
+        await for (final e in d.list()) {
+          if (e is File && e.lastModifiedSync().isBefore(cutoff)) {
+            await e.delete();
+          }
+        }
+      } catch (_) {}
+    }
+    return d;
+  }
+
+  static String _cacheName(String path, int size, int mtime) {
+    var h = 0x811c9dc5;
+    final key = '$path|$size|$mtime';
+    for (final c in key.codeUnits) {
+      h = ((h ^ c) * 0x01000193) & 0xffffffff;
+    }
+    final dot = path.lastIndexOf('.');
+    final ext = dot > 0 ? path.substring(dot) : '';
+    return '${h.toRadixString(16)}$ext';
+  }
+
+  /// لقطة: نسخ الملفات (واصل كل صورة _base) لكاش التراجع + قيم
+  /// [prefKeys] وإعدادات كل ملف (فلتر/ورقة/مكانها...). أصل الملف
+  /// الخارجي (extOrigin) مش بيتلقط أبداً: التراجع ميرجّعش بصمة حفظ قديمة.
+  static Future<UndoSnap> snap(String fp, List<String> paths,
+      List<String> prefKeys,
+      {List<String> extraFiles = const [],
+      Map<String, String> extra = const {}}) async {
+    final p = await SharedPreferences.getInstance();
+    final prefs = <String, Object?>{};
+    void take(String k) {
+      final v = p.get(k);
+      prefs[k] = v is List ? [for (final e in v) if (e is String) e] : v;
+    }
+
+    for (final k in prefKeys) {
+      take(k);
+    }
+    for (final path in paths) {
+      for (final pre in Trash._perPathKeys) {
+        take('$pre$path');
+      }
+    }
+    final dir = await _cacheDir();
+    final files = <String, String>{};
+    final mtimes = <String, int>{};
+    final all = <String>{
+      ...paths,
+      for (final path in paths) Store.baseOf(path),
+      ...extraFiles,
+    };
+    await Future.wait([
+      for (final path in all)
+        () async {
+          final f = File(path);
+          if (!await f.exists()) return;
+          final st = await f.stat();
+          final mt = st.modified.millisecondsSinceEpoch;
+          final dst = File('${dir.path}/${_cacheName(path, st.size, mt)}');
+          if (!await dst.exists() || await dst.length() != st.size) {
+            await f.copy(dst.path);
+          }
+          files[path] = dst.path;
+          mtimes[path] = mt;
+        }()
+    ]);
+    return UndoSnap(fp, prefs, files, mtimes, extra);
+  }
+
+  /// تطبيق لقطة: الملفات ترجع لمساراتها (بوقت تعديلها الأصلي) والإعدادات
+  /// ترجع لقيمها. [cleanPaths] ملفات الحالة الحالية اللي مش في اللقطة:
+  /// إعداداتها بتتشال عشان متلزقش في حالة مرجوعة.
+  static Future<void> applySnap(UndoSnap s,
+      {List<String> cleanPaths = const []}) async {
+    for (final e in s.files.entries) {
+      final orig = File(e.key);
+      final mt = s.mtimes[e.key];
+      if (await orig.exists() &&
+          mt != null &&
+          (await orig.stat()).modified.millisecondsSinceEpoch == mt) {
+        continue; // الملف زي ما هو بالظبط
+      }
+      final cache = File(e.value);
+      if (!await cache.exists()) {
+        throw Exception('نسخة التراجع من «${e.key.split('/').last}» مش موجودة');
+      }
+      await orig.parent.create(recursive: true);
+      await cache.copy(orig.path);
+      if (mt != null) {
+        await orig.setLastModified(DateTime.fromMillisecondsSinceEpoch(mt));
+      }
+      await FileImage(orig).evict();
+    }
+    final p = await SharedPreferences.getInstance();
+    for (final path in cleanPaths) {
+      for (final pre in Trash._perPathKeys) {
+        final k = '$pre$path';
+        if (!s.prefs.containsKey(k)) await p.remove(k);
+      }
+    }
+    for (final e in s.prefs.entries) {
+      final v = e.value;
+      if (v == null) {
+        await p.remove(e.key);
+      } else if (v is String) {
+        await p.setString(e.key, v);
+      } else if (v is bool) {
+        await p.setBool(e.key, v);
+      } else if (v is int) {
+        await p.setInt(e.key, v);
+      } else if (v is double) {
+        await p.setDouble(e.key, v);
+      } else if (v is List<String>) {
+        await p.setStringList(e.key, v);
+      }
+    }
+  }
+}
+
+/// زرارين التراجع والإعادة (سهمين) جنب أدوات الصفحة.
+List<Widget> undoRedoButtons(ScreenUndo u, {required bool busy}) => [
+      IconButton(
+        tooltip: 'تراجع',
+        icon: const Icon(Icons.undo_rounded),
+        onPressed: (busy || u.working || !u.canUndo) ? null : () => unawaited(u.undo()),
+      ),
+      IconButton(
+        tooltip: 'إعادة',
+        icon: const Icon(Icons.redo_rounded),
+        onPressed: (busy || u.working || !u.canRedo) ? null : () => unawaited(u.redo()),
+      ),
+    ];
+
 /// شريط بيظهر أول ما ملف مفتوح من بره يتعدّل: حفظ على نفس الملف أو ملف جديد.
 Widget externalSaveBar(
     {required String name,
@@ -11294,6 +11656,31 @@ class _BatchInfoPanelState extends State<_BatchInfoPanel> {
     }
   }
 
+  /// بعد تراجع/إعادة: الخانات وصورة السيستم يرجعوا للي في الإعدادات
+  /// بالظبط (والحفظ المؤجل بيتلغي عشان ميكتبش فوق الحالة المرجوعة).
+  Future<void> reloadFromPrefs() async {
+    _saveT?.cancel();
+    try {
+      final t = await loadTypedBatchInfo();
+      final sys = await Store.systemPhoto();
+      if (!mounted) return;
+      setState(() {
+        c1.text = t.count ?? '';
+        d1 = (t.count ?? '').isNotEmpty;
+        c4.text = t.total ?? '';
+        d4 = (t.total ?? '').isNotEmpty;
+        c2.text = t.pi ?? '0';
+        c3.text = t.col ?? '0';
+        _restored = d1 || d4;
+        sysImg = sys;
+        if (sys == null) sysWarn = null;
+      });
+      widget.sysReady.value = sys != null;
+    } catch (e, st) {
+      AppLog.e('batch.reloadTyped', e, st);
+    }
+  }
+
   /// بيحفظ اللي الموظف كتبه بس (العدد والإجمالي لو كتبهم بإيده، والقروش والمجمعة).
   void _saveSoon() {
     _saveT?.cancel();
@@ -11616,6 +12003,7 @@ class _BatchScreenState extends State<BatchScreen> {
   bool _extChecking = false;
 
   Future<void> _extCheck() async {
+    unawaited(_undo.tick());
     final o = _ext;
     if (!mounted || o == null || o.snap.isEmpty || _extChecking) return;
     _extChecking = true;
@@ -11743,7 +12131,51 @@ class _BatchScreenState extends State<BatchScreen> {
           onSame: () => unawaited(_extDoSave(true)),
           onNew: () => unawaited(_extDoSave(false)));
 
-
+  // --- التراجع العام (تعديل/حذف/إضافة/ترتيب/ورقة ومكانها/بيانات) ---
+  late final ScreenUndo _undo = ScreenUndo(
+    fingerprint: () async {
+      final p = await SharedPreferences.getInstance();
+      final sys = p.getString('systemImg');
+      return '${await _extSnapshot()}#sys=${sys == null ? '' : ExternalSave.fileSnap(sys)}'
+          '#kept=$kept#whole=${p.getString('batchWholeEdit') ?? ''}';
+    },
+    capture: (fp) async {
+      await _flushPos();
+      final sys = (await SharedPreferences.getInstance()).getString('systemImg');
+      return ScreenUndo.snap(
+        fp,
+        [?img, ...parts],
+        [
+          for (final k in SavedSlots.biKeys)
+            if (k != 'extOriginBatch') k,
+          'bandScale2', 'lastPos_b', 'lastBot_b', 'batchWholeEdit', 'kept',
+        ],
+        extraFiles: [?sys],
+      );
+    },
+    restore: (snap) async {
+      await ScreenUndo.applySnap(snap, cleanPaths: [?img, ...parts]);
+      final ps = await Store.batchParts();
+      parts = ps.length >= 2 ? ps : [];
+      _partOcr = const [];
+      final cur = await Store.batchImg();
+      if (cur != null) {
+        await _show(cur);
+      } else if (mounted) {
+        setState(() => img = null);
+      }
+      await _loadBatchInit();
+      await _panelKey.currentState?.reloadFromPrefs();
+      await _extCheck();
+    },
+    isBusy: () => busy || _extBusy || img == null || _binit == null,
+    onChanged: () {
+      if (mounted) setState(() {});
+    },
+    onError: (m) {
+      if (mounted) snack(context, m);
+    },
+  );
 
   Future<void> _loadBatchInit() async {
     final p = await SharedPreferences.getInstance();
@@ -12482,6 +12914,7 @@ class _BatchScreenState extends State<BatchScreen> {
   @override
   void dispose() {
     _extTimer?.cancel();
+    _undo.dispose();
     final t = _saveT;
     if (t != null && t.isActive) {
       t.cancel();
@@ -12944,6 +13377,12 @@ class _BatchScreenState extends State<BatchScreen> {
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     children: [
+                      _pill(Icons.undo_rounded, 'تراجع',
+                          (busy || _undo.working || !_undo.canUndo) ? null : () => unawaited(_undo.undo())),
+                      const SizedBox(width: 6),
+                      _pill(Icons.redo_rounded, 'إعادة',
+                          (busy || _undo.working || !_undo.canRedo) ? null : () => unawaited(_undo.redo())),
+                      const SizedBox(width: 6),
                       if (parts.length < 2) ...[
                         _pill(Icons.crop_rounded, 'تعديل', busy ? null : () => _edit(tagPv: true)),
                         const SizedBox(width: 6),
@@ -13056,6 +13495,72 @@ class LocalAdjust {
           contrast: contrast, brightness: brightness, sharp: sharp);
 }
 
+
+/// خط كتابة/توقيع بالقلم على الصفحة: نقاط كنسب 0..1 من الصورة بعد
+/// التدوير (نفس فضاء quad و«فلتر منطقة»)، فبيفضل فوق نفس الكلام بعد
+/// القص والمنظور واللف. السمك نسبة من أطول ضلع فمبيتغيّرش مع اللف.
+/// الكتابة بتترسم على الناتج وقت الحفظ بس، والأصل (_base) مبيتلمسش،
+/// فتقدر تمسحها أو تتراجع عنها في أي وقت زي أي تعديل.
+class InkStroke {
+  final int color;
+  final double width;
+  final List<Offset> points;
+  const InkStroke(this.color, this.width, this.points);
+
+  InkStroke copy() => InkStroke(color, width, List.of(points));
+
+  /// لف الخط مع لف الصورة ٩٠° (cw=true مع عقارب الساعة).
+  InkStroke turned(bool cw) => InkStroke(color, width, [
+        for (final pt in points)
+          cw ? Offset(1 - pt.dy, pt.dx) : Offset(pt.dy, 1 - pt.dx)
+      ]);
+
+  List<Object> encode() => [
+        color,
+        width,
+        for (final pt in points) ...[pt.dx, pt.dy]
+      ];
+
+  static InkStroke? decode(Object? v) {
+    if (v is! List || v.length < 4 || v.length.isOdd) return null;
+    try {
+      final color = (v[0] as num).toInt();
+      final width = (v[1] as num).toDouble();
+      if (!width.isFinite) return null;
+      final pts = <Offset>[];
+      for (var i = 2; i + 1 < v.length && pts.length < 2000; i += 2) {
+        final x = (v[i] as num).toDouble(), y = (v[i + 1] as num).toDouble();
+        if (!x.isFinite || !y.isFinite) return null;
+        pts.add(Offset(
+            x.clamp(0.0, 1.0).toDouble(), y.clamp(0.0, 1.0).toDouble()));
+      }
+      if (pts.isEmpty) return null;
+      return InkStroke(color, width.clamp(0.001, 0.05).toDouble(), pts);
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// نقطة كتابة (نسب من الصورة بعد التدوير) -> مكانها كنسب من الصورة
+/// الناتجة بعد القص/المنظور والتدوير الدقيق: عكس حساب _warpJob بالظبط
+/// (لف عكسي حوالين النص + عكس الـ homography بتاع رباعي القص).
+Offset inkMapToOutput(
+    Offset pt, List<Offset> quad, double theta, double rw, double rh) {
+  var x = pt.dx * rw, y = pt.dy * rh;
+  final cx = rw / 2, cy = rh / 2;
+  final cs = math.cos(theta), sn = math.sin(theta);
+  final dx = x - cx, dy = y - cy;
+  x = cx + cs * dx - sn * dy;
+  y = cy + sn * dx + cs * dy;
+  final h = _homography([for (final q in quad) Offset(q.dx * rw, q.dy * rh)]);
+  final a = h[0] - h[6] * x, b = h[1] - h[7] * x, r1 = x - h[2];
+  final c = h[3] - h[6] * y, d = h[4] - h[7] * y, r2 = y - h[5];
+  final det = a * d - b * c;
+  if (det.abs() < 1e-9) return pt;
+  return Offset((r1 * d - b * r2) / det, (a * r2 - r1 * c) / det);
+}
+
 class EditParams {
   final List<Offset>? quad; // TL,TR,BR,BL كنسب من الصورة بعد التدوير
   final List<LocalAdjust> areas; // مناطق «فلتر منطقة» (فاضية = مفيش)
@@ -13066,6 +13571,7 @@ class EditParams {
   final double brightness; // -1 .. 1
   final double sharp; // حدة 0 .. 1
   final List<double>? levels; // مستويات التحسين التلقائي
+  final List<InkStroke> ink; // كتابة/توقيع بالقلم (فاضية = مفيش)
   const EditParams({
     this.quad,
     this.areas = const [],
@@ -13076,6 +13582,7 @@ class EditParams {
     this.brightness = 0,
     this.sharp = 0,
     this.levels,
+    this.ink = const [],
   });
 
   String encode() => jsonEncode({
@@ -13091,6 +13598,7 @@ class EditParams {
         if (sharp > 0) 's': sharp,
         if (levels != null) 'lv': levels,
         if (areas.isNotEmpty) 'la': [for (final a in areas) a.encode()],
+        if (ink.isNotEmpty) 'ink': [for (final st in ink) st.encode()],
       });
 
   static EditParams? decode(String? s) {
@@ -13119,6 +13627,12 @@ class EditParams {
             ? [
                 for (final e in (m['la'] as List).take(8))
                   if (LocalAdjust.decode(e) != null) LocalAdjust.decode(e)!
+              ]
+            : const [],
+        ink: (m['ink'] is List)
+            ? [
+                for (final e in (m['ink'] as List).take(200))
+                  if (InkStroke.decode(e) != null) InkStroke.decode(e)!
               ]
             : const [],
       );
@@ -14396,7 +14910,9 @@ Future<String> renderEditedPage(String path, String prefix, EditParams e,
         (quad[3] - const Offset(0, 1)).distance < 0.002;
     final needWarp = !fullQuad || angle.abs() > 0.05 || w != rw || h != rh;
     final clean = isCleanFilter(filter);
-    final doTrim = clean && await Store.trimMargins();
+    // قص الهوامش البيضا بيحرّك الصورة، فمع الكتابة بنسيبه عشان التوقيع
+    // يفضل في مكانه وميتاكلش منه حتة على الحافة
+    final doTrim = clean && e.ink.isEmpty && await Store.trimMargins();
     AppLog.i('apply pipeline ${w}x$h warp=$needWarp safe=$safe');
     final res = await compute(_renderPipelineJob, <String, dynamic>{
       'src': bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes),
@@ -14422,8 +14938,13 @@ Future<String> renderEditedPage(String path, String prefix, EditParams e,
       'areas': [for (final ar in e.areas) ar.encode()],
       'doTrim': doTrim,
     });
-    final rgba = res['rgba'] as Uint8List;
+    var rgba = res['rgba'] as Uint8List;
     final fw = res['w'] as int, fh = res['h'] as int;
+    if (e.ink.isNotEmpty) {
+      // الكتابة آخر خطوة فوق الناتج (بعد الفلتر) فاللون يفضل زي ما اترسم
+      rgba = await _drawInk(rgba, fw, fh, e.ink, quad,
+          angle * math.pi / 180, rw.toDouble(), rh.toDouble());
+    }
     final comp = Completer<ui.Image>();
     ui.decodeImageFromPixels(rgba, fw, fh, ui.PixelFormat.rgba8888, comp.complete);
     final outImg = await comp.future;
@@ -14463,7 +14984,8 @@ Future<String> renderEditedPage(String path, String prefix, EditParams e,
             brightness: brightness,
             sharp: sharp,
             levels: levels,
-            areas: e.areas));
+            areas: e.areas,
+            ink: e.ink));
     if (safe) await sp.setBool('apply_safe', false);
     AppLog.i('apply done');
     return nf.path;
@@ -14475,6 +14997,45 @@ Future<String> renderEditedPage(String path, String prefix, EditParams e,
   }
 }
 
+
+/// رسم خطوط الكتابة/التوقيع فوق صورة RGBA ناتجة، بمكانها الصح بعد
+/// القص والمنظور والتدوير الدقيق.
+Future<Uint8List> _drawInk(Uint8List rgba, int w, int h, List<InkStroke> ink,
+    List<Offset> quad, double theta, double rw, double rh) async {
+  final comp = Completer<ui.Image>();
+  ui.decodeImageFromPixels(rgba, w, h, ui.PixelFormat.rgba8888, comp.complete);
+  final img = await comp.future;
+  final rec = ui.PictureRecorder();
+  final c = ui.Canvas(rec);
+  c.drawImage(img, Offset.zero, ui.Paint());
+  for (final st in ink) {
+    final paint = ui.Paint()
+      ..color = ui.Color(st.color)
+      ..strokeWidth = st.width * math.max(w, h)
+      ..strokeCap = ui.StrokeCap.round
+      ..strokeJoin = ui.StrokeJoin.round
+      ..style = ui.PaintingStyle.stroke;
+    final path = ui.Path();
+    for (var i = 0; i < st.points.length; i++) {
+      final o = inkMapToOutput(st.points[i], quad, theta, rw, rh);
+      final px = Offset(o.dx * w, o.dy * h);
+      i == 0 ? path.moveTo(px.dx, px.dy) : path.lineTo(px.dx, px.dy);
+    }
+    if (st.points.length == 1) {
+      final o = inkMapToOutput(st.points.first, quad, theta, rw, rh);
+      path.lineTo(o.dx * w + 0.1, o.dy * h);
+    }
+    c.drawPath(path, paint);
+  }
+  final out = await rec.endRecording().toImage(w, h);
+  img.dispose();
+  final bd = await out.toByteData(format: ui.ImageByteFormat.rawRgba);
+  out.dispose();
+  return bd == null
+      ? rgba
+      : bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
+}
+
 /// لقطة من إعدادات المحرر (للتراجع والإعادة).
 class _EditSnap {
   final List<Offset> quad;
@@ -14483,10 +15044,11 @@ class _EditSnap {
   final ScanFilter filter;
   final double contrast, brightness, sharp;
   final List<LocalAdjust> areas;
+  final List<InkStroke> ink;
   final String sig;
   _EditSnap(this.quad, this.turns, this.angle, this.filter, this.contrast, this.brightness,
       this.sharp, this.sig,
-      [this.areas = const []]);
+      [this.areas = const [], this.ink = const []]);
 }
 
 class _GridPainter extends CustomPainter {
@@ -14637,6 +15199,11 @@ class _EditorPageState extends State<EditorPage> {
   ui.Image? _localBase;
   int _localGen = 0;
   Timer? _localTimer;
+  // «كتابة»: خطوط قلم الإصبع (ملحوظة/توقيع) فوق الصفحة، والتراجع بيشملها
+  List<InkStroke> ink = [];
+  int _inkColor = 0xFF0A2A8A; // أزرق قلم
+  double _inkWidth = 0.006;
+  bool _inkDrawing = false;
   List<double>? levels; // مستويات التحسين التلقائي (بتتحسب مرة واحدة من نسخة مصغرة)
   ui.Image? sharpImg; // نسخة المعاينة بعد الحدة (بتتحدّث لما السلايدر يقف)
   ui.Image? _sharpBase; // الصورة اللي اتحسبت منها sharpImg
@@ -14655,7 +15222,7 @@ class _EditorPageState extends State<EditorPage> {
     if (_hi >= 0 && _hist[_hi].sig == sg) return;
     _hist.removeRange(_hi + 1, _hist.length);
     _hist.add(_EditSnap(List.of(quad), turns, angle, filter, contrast, brightness, sharp, sg,
-        [for (final a in areas) a.copy()]));
+        [for (final a in areas) a.copy()], [for (final st in ink) st.copy()]));
     if (_hist.length > 40) _hist.removeAt(0);
     _hi = _hist.length - 1;
     if (mounted) setState(() {});
@@ -14673,6 +15240,7 @@ class _EditorPageState extends State<EditorPage> {
       brightness = s.brightness;
       sharp = s.sharp;
       areas = [for (final a in s.areas) a.copy()];
+      ink = [for (final st in s.ink) st.copy()];
       if (_selArea >= areas.length) _selArea = areas.length - 1;
     });
     _makeLocal();
@@ -15203,6 +15771,7 @@ class _EditorPageState extends State<EditorPage> {
         sharp = e.sharp;
         levels = e.levels;
         areas = [for (final a in e.areas) a.copy()];
+        ink = [for (final st in e.ink) st.copy()];
         _selArea = areas.isEmpty ? -1 : 0;
         if (e.quad != null && _quadConvex(e.quad!)) quad = List.of(e.quad!);
       }
@@ -15236,7 +15805,7 @@ class _EditorPageState extends State<EditorPage> {
   // ---------- اللمس ----------
 
   String _sig() =>
-      '${quad.map((o) => '${o.dx.toStringAsFixed(4)},${o.dy.toStringAsFixed(4)}').join(';')}|$turns|${angle.toStringAsFixed(2)}|${filter.name}|${contrast.toStringAsFixed(2)}|${brightness.toStringAsFixed(2)}|${sharp.toStringAsFixed(2)}|${areas.map((a) => a.encode().map((v) => v.toStringAsFixed(3)).join(',')).join(';')}';
+      '${quad.map((o) => '${o.dx.toStringAsFixed(4)},${o.dy.toStringAsFixed(4)}').join(';')}|$turns|${angle.toStringAsFixed(2)}|${filter.name}|${contrast.toStringAsFixed(2)}|${brightness.toStringAsFixed(2)}|${sharp.toStringAsFixed(2)}|${areas.map((a) => a.encode().map((v) => v.toStringAsFixed(3)).join(',')).join(';')}|ink:${jsonEncode([for (final st in ink) st.encode()])}';
 
   bool _quadFull() {
     for (var i = 0; i < 4; i++) {
@@ -15417,7 +15986,12 @@ class _EditorPageState extends State<EditorPage> {
       _downPos = p;
       _lastPtr = p;
       _downAt = DateTime.now();
-      if (tab == 3 && !busy) {
+      if (tab == 4 && !busy) {
+        // قلم الإصبع: خط جديد من مكان اللمس
+        _inkDrawing = true;
+        _swipeOk = false;
+        setState(() => ink = [...ink, InkStroke(_inkColor, _inkWidth, [_toImg(p, s)])]);
+      } else if (tab == 3 && !busy) {
         _areaDown(p, s);
         _swipeOk = false;
       } else {
@@ -15425,7 +15999,11 @@ class _EditorPageState extends State<EditorPage> {
         _swipeOk = widget.pageCount > 0 && !busy && _zm <= 1.001 && (drag == -1 || (drag == 8 && _quadFull()));
       }
     } else if (_ptrs.length == 2) {
-      // إصبعين: تكبير/تصغير (وبنوقف سحب الزوايا)
+      // إصبعين: تكبير/تصغير (وبنوقف سحب الزوايا والكتابة اللي بدأت)
+      if (_inkDrawing) {
+        _inkDrawing = false;
+        setState(() => ink = ink.isEmpty ? ink : ink.sublist(0, ink.length - 1));
+      }
       if (drag != -1) setState(() => drag = -1);
       if (_areaDrag != -1) setState(() => _areaDrag = -1);
       _pinched = true;
@@ -15455,6 +16033,14 @@ class _EditorPageState extends State<EditorPage> {
     final delta = p - _lastPtr;
     _lastPtr = p;
     if ((p - _downPos).distance > 12) _movedFar = true;
+    if (tab == 4 && _inkDrawing && ink.isNotEmpty) {
+      final n = _toImg(p, s);
+      final pts = ink.last.points;
+      if (pts.isEmpty || (n - pts.last).distance > 0.0015) {
+        setState(() => pts.add(n));
+      }
+      return;
+    }
     if (_pinched) {
       // آخر إصبع بعد القرصة: بيحرك الصورة بس
       if (_zm > 1.001) setState(() => _pan = _clampPan(_pan + delta, s));
@@ -15488,6 +16074,11 @@ class _EditorPageState extends State<EditorPage> {
     if (lastP == null) return;
     if (_ptrs.isNotEmpty) {
       _lastPtr = _ptrs.values.first;
+      return;
+    }
+    if (_inkDrawing) {
+      _inkDrawing = false;
+      if (!cancel) _mark(); // كل خط خطوة تراجع لوحده
       return;
     }
     final wasDrag = drag;
@@ -15686,7 +16277,8 @@ class _EditorPageState extends State<EditorPage> {
           brightness: brightness,
           sharp: sharp,
           levels: levels,
-          areas: [for (final a in areas) a.copy()]);
+          areas: [for (final a in areas) a.copy()],
+          ink: [for (final st in ink) st.copy()]);
       final np = await renderEditedPage(widget.path, widget.prefix, ep,
           allowSafeReceiptOutput: prefs.getBool('apply_safe') == true);
       if (mounted) {
@@ -15797,6 +16389,7 @@ class _EditorPageState extends State<EditorPage> {
                         turns = (turns + 3) % 4;
                         quad = _turnCcw(quad);
                         areas = [for (final a in areas) a.turned(false)];
+                        ink = [for (final st in ink) st.turned(false)];
                         _loadView();
                       }),
             ),
@@ -15810,6 +16403,7 @@ class _EditorPageState extends State<EditorPage> {
                         turns = (turns + 1) % 4;
                         quad = _turnCw(quad);
                         areas = [for (final a in areas) a.turned(true)];
+                        ink = [for (final st in ink) st.turned(true)];
                         _loadView();
                       }),
             ),
@@ -15836,6 +16430,61 @@ class _EditorPageState extends State<EditorPage> {
                     },
               child: const Text('0°'),
             ),
+          ]),
+        ]);
+      case 4:
+        Widget colorDot(int c, String label) => InkWell(
+              onTap: busy ? null : () => setState(() => _inkColor = c),
+              borderRadius: BorderRadius.circular(20),
+              child: Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: Color(c),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                      color: _inkColor == c ? kAccent : Colors.grey,
+                      width: _inkColor == c ? 3 : 1),
+                ),
+                child: _inkColor == c
+                    ? const Icon(Icons.check_rounded, color: Colors.white, size: 18)
+                    : null,
+              ),
+            );
+        return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          const Text('اكتب أو وقّع بصباعك على الصفحة — التراجع بيشيل خط خط',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: Colors.grey)),
+          const SizedBox(height: 8),
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            colorDot(0xFF0A2A8A, 'أزرق'),
+            const SizedBox(width: 12),
+            colorDot(0xFF111111, 'أسود'),
+            const SizedBox(width: 12),
+            colorDot(0xFFC62828, 'أحمر'),
+            const SizedBox(width: 20),
+            OutlinedButton.icon(
+              onPressed: (busy || ink.isEmpty)
+                  ? null
+                  : () {
+                      setState(() => ink = []);
+                      _mark();
+                    },
+              icon: const Icon(Icons.delete_outline_rounded, size: 18),
+              label: const Text('مسح الكتابة'),
+            ),
+          ]),
+          Row(children: [
+            const Icon(Icons.draw_rounded, size: 20),
+            Expanded(
+              child: Slider(
+                value: _inkWidth,
+                min: 0.002,
+                max: 0.016,
+                onChanged: busy ? null : (v) => setState(() => _inkWidth = v),
+              ),
+            ),
+            const Text('سمك القلم', style: TextStyle(fontSize: 12)),
           ]),
         ]);
       case 3:
@@ -16008,11 +16657,14 @@ class _EditorPageState extends State<EditorPage> {
 
   Widget _barBtn(IconData i, String label, bool on, VoidCallback? onTap) {
     final col = on ? kAccent : Theme.of(context).colorScheme.onSurface;
-    return InkResponse(
+    // كل زرار بياخد حتة متساوية من عرض الشريط، فزرار الصح يفضل باين
+    // مهما زادت الأدوات أو ضاقت الشاشة
+    return Expanded(
+        child: InkResponse(
       onTap: onTap,
       radius: 36,
       child: SizedBox(
-        width: label.length > 6 ? 74 : 62,
+        width: double.infinity,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(i, color: onTap == null ? Colors.grey : col, size: 27),
           const SizedBox(height: 3),
@@ -16022,7 +16674,7 @@ class _EditorPageState extends State<EditorPage> {
               style: TextStyle(fontSize: 11, color: onTap == null ? Colors.grey : col)),
         ]),
       ),
-    );
+        ));
   }
 
   Widget _pagerBtn(IconData i, VoidCallback? onTap) => InkResponse(
@@ -16134,7 +16786,13 @@ class _EditorPageState extends State<EditorPage> {
                                 child: RepaintBoundary(child: _img(w, h)),
                               ),
                               ..._tagOverlay(size, pan),
-                              if (tab != 3)
+                              if (ink.isNotEmpty)
+                                Positioned.fill(
+                                    child: IgnorePointer(
+                                        child: CustomPaint(
+                                            painter: _InkPainter(
+                                                ink, _zm, pan, angle * math.pi / 180)))),
+                              if (tab != 3 && tab != 4)
                                 Positioned.fill(child: CustomPaint(painter: _QuadPainter(quad, _zm, pan))),
                               if (tab == 3 && areas.isNotEmpty)
                                 Positioned.fill(
@@ -16180,7 +16838,9 @@ class _EditorPageState extends State<EditorPage> {
               SizedBox(
                 height: tab == 3
                     ? (areas.length > 1 ? 238 : 204)
-                    : ((tab == 2 || (tab == 0 && widget.cropScopes.length > 1)) ? 150 : 112),
+                    : (tab == 4
+                        ? 140
+                        : ((tab == 2 || (tab == 0 && widget.cropScopes.length > 1)) ? 150 : 112)),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: _panel(),
@@ -16189,9 +16849,10 @@ class _EditorPageState extends State<EditorPage> {
               SafeArea(
                 top: false,
                 child: Container(
+                  width: double.infinity,
                   color: Colors.black12,
                   padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-                  child: Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+                  child: Row(children: [
                     if (widget.canRetake)
                       _barBtn(Icons.cameraswitch_rounded, 'إعادة أخذ', false,
                           busy ? null : () => Navigator.pop(context, kRetake)),
@@ -16202,17 +16863,19 @@ class _EditorPageState extends State<EditorPage> {
                               turns = (turns + 3) % 4;
                               quad = _turnCcw(quad);
                               areas = [for (final a in areas) a.turned(false)];
+                              ink = [for (final st in ink) st.turned(false)];
                               _loadView();
                             })),
                     _barBtn(Icons.auto_awesome_rounded, 'فلتر', tab == 2, () => setState(() => tab = 2)),
                     _barBtn(Icons.crop_square_rounded, 'فلتر منطقة', tab == 3,
                         () => setState(() => tab = 3)),
                     _barBtn(Icons.crop_rounded, 'قص', tab == 0, () => setState(() => tab = 0)),
+                    _barBtn(Icons.draw_rounded, 'كتابة', tab == 4, () => setState(() => tab = 4)),
                     InkResponse(
                       onTap: (busy || aspect == null) ? null : _apply,
                       radius: 40,
                       child: Container(
-                        width: 78,
+                        width: 68,
                         height: 46,
                         decoration: BoxDecoration(
                           color: kAccent,
@@ -16341,6 +17004,50 @@ class _AreasPainter extends CustomPainter {
       o.pan != pan ||
       o.areas.length != areas.length ||
       o.areas.toString() != areas.toString();
+}
+
+
+/// رسم خطوط الكتابة في معاينة المحرر (نفس تحويل الصورة: تكبير/تحريك
+/// وبعدين التدوير الدقيق حوالين النص).
+class _InkPainter extends CustomPainter {
+  final List<InkStroke> strokes;
+  final double zm;
+  final Offset pan;
+  final double angle;
+  _InkPainter(this.strokes, this.zm, this.pan, this.angle);
+
+  @override
+  void paint(Canvas canvas, Size s) {
+    canvas.save();
+    canvas.translate(pan.dx, pan.dy);
+    canvas.scale(zm);
+    canvas.translate(s.width / 2, s.height / 2);
+    canvas.rotate(angle);
+    canvas.translate(-s.width / 2, -s.height / 2);
+    for (final st in strokes) {
+      final paint = Paint()
+        ..color = Color(st.color)
+        ..strokeWidth = st.width * math.max(s.width, s.height)
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+      final path = Path();
+      for (var i = 0; i < st.points.length; i++) {
+        final px = Offset(st.points[i].dx * s.width, st.points[i].dy * s.height);
+        i == 0 ? path.moveTo(px.dx, px.dy) : path.lineTo(px.dx, px.dy);
+      }
+      if (st.points.length == 1) {
+        path.lineTo(st.points.first.dx * s.width + 0.1,
+            st.points.first.dy * s.height);
+      }
+      canvas.drawPath(path, paint);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_InkPainter o) =>
+      o.strokes != strokes || o.zm != zm || o.pan != pan || o.angle != angle;
 }
 
 class _QuadPainter extends CustomPainter {
@@ -18699,6 +19406,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   bool _extChecking = false;
 
   Future<void> _extCheck() async {
+    unawaited(_undo.tick());
     final o = _ext;
     if (!mounted || o == null || o.snap.isEmpty || _extChecking) return;
     _extChecking = true;
@@ -18826,15 +19534,49 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           onSame: () => unawaited(_extDoSave(true)),
           onNew: () => unawaited(_extDoSave(false)));
 
+  // --- التراجع العام (تعديل/حذف/إضافة/ترتيب/ورقة/فلتر على الكل) ---
+  late final ScreenUndo _undo = ScreenUndo(
+    fingerprint: () async {
+      final p = await SharedPreferences.getInstance();
+      return '${await _extSnapshot()}#kept=${(kept.toList()..sort()).join(',')}'
+          '#pdf=${p.getString('pdfPath') ?? ''}';
+    },
+    capture: (fp) async {
+      final pdf = (await SharedPreferences.getInstance()).getString('pdfPath');
+      return ScreenUndo.snap(
+        fp,
+        List.of(imgs),
+        [
+          for (final k in SavedSlots.rcKeys)
+            if (k != 'extOriginReceipts') k,
+          'filter', 'kept',
+        ],
+        extraFiles: [?pdf],
+      );
+    },
+    restore: (snap) async {
+      await ScreenUndo.applySnap(snap, cleanPaths: List.of(imgs));
+      await _load(fromUndo: true);
+      await _extCheck();
+    },
+    isBusy: () => busy || _extBusy || !loaded,
+    onChanged: () {
+      if (mounted) setState(() {});
+    },
+    onError: (m) {
+      if (mounted) snack(context, m);
+    },
+  );
 
   @override
   void dispose() {
     _extTimer?.cancel();
+    _undo.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool fromUndo = false}) async {
     final d = await Store.draft();
     final t = await receiptTag(1000, widget.session);
     if (await Store.refreshPdfForAccount(widget.session) && mounted) {
@@ -18870,7 +19612,9 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       built = b;
       filter = fl;
       loaded = true;
+      if (_selected != null && !d.contains(_selected)) _selected = null;
     });
+    if (fromUndo) return;
     unawaited(_extBaselineIfNeeded());
     final lost = await takeLostPick('receipts');
     if (lost != null && mounted) {
@@ -19500,6 +20244,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             sharp: keepManual ? (old?.sharp ?? 0) : style.sharp,
             levels: keepManual && old?.filter == style.filter ? old?.levels : null,
             areas: old?.areas ?? const [],
+            ink: old?.ink ?? const [],
           );
           final np = await renderEditedPage(p, 'r_', ep);
           applied++;
@@ -19795,7 +20540,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       appBar: AppBar(
           title: Text(imgs.isEmpty
               ? 'إيصالات الدفع'
-              : 'إيصالات الدفع (${imgs.length} صفحة)')),
+              : 'إيصالات الدفع (${imgs.length} صفحة)'),
+          actions: undoRedoButtons(_undo, busy: busy)),
       body: Column(children: [
         Expanded(
           child: !loaded
@@ -21416,6 +22162,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
   bool _extChecking = false;
 
   Future<void> _extCheck() async {
+    unawaited(_undo.tick());
     final o = _ext;
     if (!mounted || o == null || o.snap.isEmpty || _extChecking) return;
     _extChecking = true;
@@ -21557,10 +22304,70 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
           onSame: () => unawaited(_extDoSave(true)),
           onNew: () => unawaited(_extDoSave(false)));
 
+  // --- التراجع العام (تعديل/حذف/إضافة/ترتيب/توقيع/اسم المستند) ---
+  late final ScreenUndo _undo = ScreenUndo(
+    fingerprint: () async =>
+        '${await _extSnapshot()}#doc=${doc?.id ?? ''}#pdfs=${doc?.pdfs.join(',') ?? ''}',
+    capture: (fp) async {
+      final d = doc!;
+      final j = Map<String, dynamic>.from(d.toJson())
+        ..remove('ext') // أصل الملف الخارجي مش بيتراجع
+        ..remove('u');
+      return ScreenUndo.snap(
+        fp,
+        [for (final pg in d.pages) pg.path],
+        const [],
+        extraFiles: [
+          for (final pg in d.pages)
+            for (final m in pg.marks) m.png,
+          ...d.pdfs,
+        ],
+        extra: {'doc': jsonEncode(j)},
+      );
+    },
+    restore: (snap) async {
+      await ScreenUndo.applySnap(snap,
+          cleanPaths: [for (final pg in pages) pg.path]);
+      final restored = ScanDoc.fromJson(jsonDecode(snap.extra['doc'] ?? '{}'));
+      if (restored == null) throw Exception('تعذر قراءة حالة التراجع');
+      // أصل الملف الخارجي الحالي يفضل زي ما هو
+      restored.extUri = doc?.extUri ?? '';
+      restored.extName = doc?.extName ?? '';
+      restored.extMime = doc?.extMime ?? '';
+      restored.extSnap = doc?.extSnap ?? '';
+      restored.updated = DateTime.now().millisecondsSinceEpoch;
+      final p = await SharedPreferences.getInstance();
+      final list = ScanDocs.decodeList(p.getString(ScanDocs.key));
+      list.removeWhere((e) => e.id == restored.id);
+      if (restored.pages.isNotEmpty || restored.pdfs.isNotEmpty) {
+        list.add(restored);
+      }
+      await p.setString(ScanDocs.key, ScanDocs.encodeList(list));
+      if (!mounted) return;
+      setState(() {
+        doc = restored;
+        cur = pages.isEmpty ? 0 : cur.clamp(0, pages.length - 1);
+        if (_selectedPath != null &&
+            !pages.any((e) => e.path == _selectedPath)) {
+          _selectedPath = null;
+        }
+      });
+      if (pages.isNotEmpty && pager.hasClients) pager.jumpToPage(cur);
+      await _extCheck();
+    },
+    isBusy: () => busy || _extBusy || doc == null,
+    onChanged: () {
+      if (mounted) setState(() {});
+    },
+    onError: (m) {
+      if (mounted) snack(context, m);
+    },
+  );
 
   @override
   void dispose() {
     _extTimer?.cancel();
+    _undo.dispose();
     pager.dispose();
     super.dispose();
   }
@@ -22208,6 +23015,8 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                 brightness: style?.brightness ?? prev?.brightness ?? 0,
                 sharp: style?.sharp ?? prev?.sharp ?? 0,
                 levels: f == prev?.filter ? prev?.levels : null,
+                areas: prev?.areas ?? const [],
+                ink: prev?.ink ?? const [],
               ));
           pg.path = np;
           await _persist();
@@ -22243,7 +23052,8 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
               brightness: e.brightness,
               sharp: e.sharp,
               levels: e.levels,
-              areas: [for (final ar in e.areas) ar.turned(true)]));
+              areas: [for (final ar in e.areas) ar.turned(true)],
+              ink: [for (final st in e.ink) st.turned(true)]));
       final a = _aspect[pg.path];
       pg.marks = [
         for (final m in pg.marks) m.copy(cx: 1 - m.cy, cy: m.cx, w: a == null ? m.w : (m.w * a).clamp(.03, 1.0).toDouble())
@@ -22541,7 +23351,9 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
               filter: f,
               contrast: prev?.contrast ?? 0,
               brightness: prev?.brightness ?? 0,
-              sharp: prev?.sharp ?? 0));
+              sharp: prev?.sharp ?? 0,
+              areas: prev?.areas ?? const [],
+              ink: prev?.ink ?? const []));
       pg.path = np;
       await _persist();
     } catch (e, st) {
@@ -22739,6 +23551,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
           ]),
         ),
         actions: [
+          ...undoRedoButtons(_undo, busy: busy),
           IconButton(
             tooltip: 'افتح ملف أو صورة',
             icon: const Icon(Icons.folder_open_rounded),
