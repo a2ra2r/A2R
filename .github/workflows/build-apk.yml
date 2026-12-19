@@ -903,6 +903,13 @@ jobs:
                           }
                       }
                   }
+                  // جذر FileProvider هو الذاكرة الداخلية نفسها (external-path "."):
+                  // الأجزاء كلها هي المسار النسبي، زي فولدر تطبيق تاني في الجذر.
+                  // تلميح مكان بس، والكتابة المباشرة لسه بشرط وجود الملف وحجمه.
+                  if (auth.contains("fileprovider") && !auth.startsWith("com.whatsapp") &&
+                      segs.size >= 2 && segs.last().contains('.') &&
+                      root !in listOf("media", "files", "cache", "data"))
+                      add("/storage/emulated/0/" + segs.joinToString("/"))
                   return out
               }
 
@@ -986,21 +993,41 @@ jobs:
                       metaName else nameFallback
                   if (name.isEmpty()) return emptyList()
                   val out = mutableListOf<Pair<String, Long>>()
-                  try {
-                      val sel = if (size > 0) "_display_name=? AND _size=?" else "_display_name=?"
-                      val args = if (size > 0) arrayOf(name, size.toString()) else arrayOf(name)
-                      contentResolver.query(
-                          android.provider.MediaStore.Files.getContentUri("external"),
-                          mediaColumns(), sel, args, null)?.use { c ->
-                          val mi = c.getColumnIndex("date_modified")
-                          while (c.moveToNext() && out.size < 100) {
-                              val p = mediaRowPath(c) ?: continue
-                              val mod = if (mi >= 0 && !c.isNull(mi)) c.getLong(mi) else 0L
-                              if (out.none { it.first.equals(p, ignoreCase = true) })
-                                  out.add(Pair(p, mod))
+                  // البحث بالاسم الحرفي بيفشل لو الهمزة مكتوبة غير كتابة
+                  // الملف الحقيقي، فبندور بالحجم وبعدين بالامتداد ونطابق
+                  // الاسم بعد التطبيع في الكود
+                  val wanted = listOf(name, nameFallback).filter { it.isNotEmpty() }
+                      .map { normName(it) }.toSet()
+                  val ext = name.substringAfterLast('.', "")
+                  val passes = mutableListOf<Pair<String, Array<String>>>()
+                  if (size > 0) passes.add(Pair("_size=?", arrayOf(size.toString())))
+                  if (ext.isNotEmpty() && ext.length <= 5)
+                      passes.add(Pair("_display_name LIKE ?", arrayOf("%." + ext)))
+                  if (passes.isEmpty()) passes.add(Pair("_display_name=?", arrayOf(name)))
+                  for ((sel, args) in passes) {
+                      if (out.isNotEmpty()) break
+                      try {
+                          contentResolver.query(
+                              android.provider.MediaStore.Files.getContentUri("external"),
+                              mediaColumns(), sel, args, null)?.use { c ->
+                              val mi = c.getColumnIndex("date_modified")
+                              val ni = c.getColumnIndex("_display_name")
+                              var scanned = 0
+                              while (c.moveToNext() && out.size < 100 && scanned++ < 5000) {
+                                  val rowName = if (ni >= 0 && !c.isNull(ni))
+                                      c.getString(ni) ?: "" else ""
+                                  if (rowName.isNotEmpty() &&
+                                      normName(rowName) !in wanted) continue
+                                  val p = mediaRowPath(c) ?: continue
+                                  if (rowName.isEmpty() &&
+                                      normName(java.io.File(p).name) !in wanted) continue
+                                  val mod = if (mi >= 0 && !c.isNull(mi)) c.getLong(mi) else 0L
+                                  if (out.none { it.first.equals(p, ignoreCase = true) })
+                                      out.add(Pair(p, mod))
+                              }
                           }
+                      } catch (e: Exception) {
                       }
-                  } catch (e: Exception) {
                   }
                   return out
               }
@@ -1030,13 +1057,13 @@ jobs:
                   if (cands.size == 1) return cands[0].first
                   val hint = bestInferredPath(uri, false)
                   if (hint != null) {
-                      val hit = cands.filter { it.first.equals(hint, ignoreCase = true) }
+                      val hit = cands.filter { normName(it.first) == normName(hint) }
                       if (hit.size == 1) return hit[0].first
                       val hintParent = java.io.File(hint).parent
                       if (hintParent != null) {
                           val inFolder = cands.filter {
-                              java.io.File(it.first).parent
-                                  ?.equals(hintParent, ignoreCase = true) == true
+                              val par = java.io.File(it.first).parent
+                              par != null && normName(par) == normName(hintParent)
                           }
                           if (inFolder.size == 1) return inFolder[0].first
                       }
@@ -1178,6 +1205,19 @@ jobs:
                   } catch (e: Exception) { false }
               }
 
+              // تطبيع الاسم للمقارنة: الهمزة وأشكالها والتشكيل والتطويل
+              // وة/ه وى/ي اختلافات كتابة مش ملف تاني (الأصلي جاي من تطبيق
+              // تاني بكتابة والمختار من النظام بكتابة تانية لنفس الملف)
+              private fun normName(s: String): String {
+                  var t = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
+                  t = t.replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
+                      .replace('ٱ', 'ا').replace('ؤ', 'و').replace('ئ', 'ي')
+                      .replace('ى', 'ي').replace('ة', 'ه')
+                  t = t.replace(Regex("[\u064B-\u0652\u0670\u0640]"), "")
+                  return t.trim().lowercase(java.util.Locale.ROOT)
+                      .replace(Regex("\\s+"), " ")
+              }
+
               // هل الملف المختار هو نفسه الأصلي؟ عنوان أو معرّف مستند أو مسار
               // حقيقي متطابق = نفسه، ومسارين معروفين مختلفين = ملف تاني أكيد.
               // غير كده لازم الاسم والحجم يطابقوا الأصلي، وأي اختلاف يمنع الكتابة.
@@ -1189,21 +1229,22 @@ jobs:
                       (orig.authority == picked.authority || origDoc.contains(':'))) return true
                   val origPath = realPathOf(orig)
                   val pickedPath = realPathOf(picked)
-                  if (origPath != null && pickedPath != null) {
-                      return origPath.equals(pickedPath, ignoreCase = true)
+                  if (origPath != null && pickedPath != null &&
+                      normName(origPath) == normName(pickedPath)) return true
+                  // الاسم بعد التطبيع هو الحسم: اختلاف الهمزة/التشكيل أو
+                  // الحجم أو فولدر مستنتج غلط ما يرفضش نفس الملف اللي
+                  // المستخدم اختاره بنفسه من المختار
+                  val (origName0, _) = docMeta(orig)
+                  val origNames = listOf(origName0, origNameFallback)
+                      .filter { it.isNotEmpty() }.map { normName(it) }
+                  val (pickedName, _) = docMeta(picked)
+                  if (origNames.isEmpty() || pickedName.isEmpty()) return false
+                  val pn = normName(pickedName)
+                  return origNames.any { on ->
+                      on == pn ||
+                      (!on.contains('.') && pn.startsWith(on + ".")) ||
+                      (!pn.contains('.') && on.startsWith(pn + "."))
                   }
-                  val (origName0, origSize) = docMeta(orig)
-                  val origName = if (origName0.isNotEmpty()) origName0 else origNameFallback
-                  val (pickedName, pickedSize) = docMeta(picked)
-                  if (origName.isEmpty() || pickedName.isEmpty()) return false
-                  val sameName = origName.equals(pickedName, ignoreCase = true) ||
-                      (!origName.contains('.') &&
-                          pickedName.startsWith(origName + ".", ignoreCase = true)) ||
-                      (!pickedName.contains('.') &&
-                          origName.startsWith(pickedName + ".", ignoreCase = true))
-                  if (!sameName) return false
-                  if (origSize > 0 && pickedSize > 0 && origSize != pickedSize) return false
-                  return true
               }
 
               // صفحات الـ PDF صور JPEG (PdfRenderer) بنفس شكل الصفحة، من غير إضافة عليها
