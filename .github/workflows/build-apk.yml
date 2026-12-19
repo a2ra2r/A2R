@@ -130,6 +130,9 @@ jobs:
           python3 - <<'PY'
           p = 'android/app/src/main/AndroidManifest.xml'
           s = open(p, encoding='utf-8').read()
+          if 'xmlns:tools' not in s:
+              s = s.replace('<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+                            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">', 1)
           perms = (
               '<uses-permission android:name="android.permission.CAMERA"/>\n'
               # التحديث من جوه التطبيق: نت + إذن فتح شاشة تثبيت الـ APK
@@ -137,7 +140,7 @@ jobs:
               '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n'
               '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n'
               '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>\n'
-              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>\n'
+              '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" tools:replace="android:maxSdkVersion"/>\n'
               '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
               '    '
           )
@@ -1719,9 +1722,9 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             /usr/local/lib/android/sdk/ndk
-          key: gradle-ndk-v3-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
+          key: gradle-ndk-v4-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
           restore-keys: |
-            gradle-ndk-v3-${{ runner.os }}-
+            gradle-ndk-v4-${{ runner.os }}-
 
       - name: Build APK
         env:
