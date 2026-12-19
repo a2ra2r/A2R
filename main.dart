@@ -6618,7 +6618,7 @@ class _ZoomChildState extends State<_ZoomChild> {
           child: SizedBox(
             width: cons.maxWidth,
             height: cons.maxHeight,
-            child: FittedBox(fit: BoxFit.contain, child: widget.child),
+            child: FittedBox(fit: BoxFit.contain, child: SizedBox(width: cons.maxWidth, child: widget.child)),
           ),
         ),
       );
