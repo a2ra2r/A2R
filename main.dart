@@ -2806,11 +2806,11 @@ String _dayKey() {
 /// كل باتش/إيصالات قديمة بتتحفظ هنا كـ "جلسة" (نفس مفاتيح الإعدادات بتاعتها بالظبط)
 /// ومبتتمسحش غير لما الموظف يمسحها بإيده. الأحدث الأول.
 class SavedSlots {
-  static const rcKeys = <String>['draft', 'pdfPath', 'pdfTime', 'pdfImgs', 'rcSentAt', 'rcSentImgs', 'pdfWho'];
+  static const rcKeys = <String>['draft', 'pdfPath', 'pdfTime', 'pdfImgs', 'rcSentAt', 'rcSentImgs', 'pdfWho', 'extOriginReceipts'];
   static const biKeys = <String>[
     'batchImg', 'batchSentAt', 'bi_count', 'bi_pi', 'bi_col', 'bi_total', 'systemImg',
     'bt_count', 'bt_pi', 'bt_col', 'bt_total', // الأرقام اللي الموظف كتبها للباتش ده (بتتحفظ وهو بيكتب)
-    'batchParts', 'batchPartsOrd', // صور الباتشات لوحدها لما يكون في أكتر من باتش في الصورة المجمّعة
+    'batchParts', 'batchPartsOrd', 'extOriginBatch', // صور الباتشات لوحدها لما يكون في أكتر من باتش في الصورة المجمّعة
   ];
   static const listKeys = <String>{'draft', 'pdfImgs', 'rcSentImgs', 'batchParts'};
   static const intKeys = <String>{'pdfTime', 'rcSentAt', 'batchSentAt', 'savedAt'};
@@ -8786,7 +8786,7 @@ class OpenedFiles {
   }
 
   /// ملفات وصلت قبل ما الشاشة الرئيسية تفتح (واجهة البداية لسه ظاهرة).
-  static final List<String> _early = [];
+  static final List<OpenedFile> _early = [];
 
   /// في ملف مستني يتفتح؟ بيتنقل للانتظار هنا عشان الشاشة الرئيسية تاخده
   /// بعد ما واجهة البداية تتخطى، ومفيش حاجة بتضيع.
@@ -8796,19 +8796,23 @@ class OpenedFiles {
   }
 
   /// كل الملفات المستنية (اللي وصلت بدري + اللي وصلت دلوقتي).
-  static Future<List<String>> takeAll() async {
+  static Future<List<OpenedFile>> takeAll() async {
     final out = [..._early, ...await takePending()];
     _early.clear();
-    return out.where((e) => File(e).existsSync()).toList();
+    return out.where((e) => e.path.isNotEmpty && File(e.path).existsSync()).toList();
   }
 
   static bool isPdf(String path) => path.toLowerCase().endsWith('.pdf');
 
   /// الملفات اللي وصلت من بره ولسه متفتحتش (نسخ جوه البرنامج، الأصل بره زي ما هو).
-  static Future<List<String>> takePending() async {
+  static Future<List<OpenedFile>> takePending() async {
     try {
-      final r = await _ch.invokeListMethod<String>('takePending');
-      return (r ?? const <String>[]).where((e) => File(e).existsSync()).toList();
+      final r = await _ch.invokeListMethod<Object?>('takePending');
+      return [
+        for (final e in r ?? const <Object?>[])
+          if (OpenedFile.fromMap(e) case final f?)
+            if (f.path.isNotEmpty && File(f.path).existsSync()) f
+      ];
     } catch (e, st) {
       // نسخة قديمة من غير القناة دي: مفيش ملفات جاية، والبرنامج يكمل عادي.
       AppLog.e('opened.takePending', e, st);
@@ -8820,9 +8824,10 @@ class OpenedFiles {
   /// الجهاز (متصفحات، صور، ملفات) والموظف يختار منها، مش قايمة أسماء ملفات.
   /// [pdfOnly] لملف الإيصالات (PDF بس)، وغير كده PDF وصور والتمييز بالمكان:
   /// صورة للباتش وPDF للإيصالات. بيرجّع مسار نسخة جوه البرنامج أو null لو لغى.
-  static Future<String?> pickFile({bool pdfOnly = false}) async {
-    final r = await _ch.invokeMethod<String>('pickFile', {'pdfOnly': pdfOnly});
-    return (r == null || r.isEmpty) ? null : r;
+  static Future<OpenedFile?> pickFile({bool pdfOnly = false}) async {
+    final r = await _ch.invokeMethod<Object?>('pickFile', {'pdfOnly': pdfOnly});
+    final f = OpenedFile.fromMap(r);
+    return (f == null || f.path.isEmpty) ? null : f;
   }
 
   /// صفحات الـ PDF صور JPEG (الترجمة بتحصل في النيتف بـ PdfRenderer).
@@ -8971,6 +8976,311 @@ class OpenedFiles {
   }
 }
 
+
+/// ملف وصل من بره البرنامج: نسخة مؤقتة جوه البرنامج + عنوان الأصل بره
+/// (URI) واسمه ونوعه، عشان الحفظ يرجع على نفس الملف في مكانه.
+class OpenedFile {
+  final String path; // نسخة الشغل جوه البرنامج
+  final String uri; // عنوان الأصل بره (فاضي لو ملف داخلي)
+  final String name;
+  final String mime;
+  const OpenedFile({required this.path, this.uri = '', this.name = '', this.mime = ''});
+  bool get isPdf =>
+      mime == 'application/pdf' || path.toLowerCase().endsWith('.pdf') ||
+      name.toLowerCase().endsWith('.pdf');
+  static OpenedFile? fromMap(Object? v) {
+    if (v is String) {
+      return v.isEmpty ? null : OpenedFile(path: v, name: v.split('/').last);
+    }
+    if (v is Map) {
+      String g(String k) => (v[k] ?? '').toString();
+      if (g('path').isEmpty && g('uri').isEmpty) return null;
+      return OpenedFile(path: g('path'), uri: g('uri'), name: g('name'), mime: g('mime'));
+    }
+    return null;
+  }
+}
+
+/// أصل ملف اتفتح من بره (واتساب/مختار النظام) ولسه شغالين عليه:
+/// الحفظ على نفس الملف بيكتب فوق الأصل بنفس الـ URI، وإنشاء جديد
+/// بيفتح مختار النظام. [snap] بصمة الحالة آخر مرة اتحفظت/اتفتحت،
+/// وأي اختلاف عنها = تعديل لسه متحفظش على الأصل.
+class ExternalOrigin {
+  String uri;
+  String name;
+  String mime;
+  String snap;
+  ExternalOrigin({required this.uri, required this.name, this.mime = '', this.snap = ''});
+  bool get isPdf => mime == 'application/pdf' || name.toLowerCase().endsWith('.pdf');
+  String toJson() => jsonEncode({'u': uri, 'n': name, 'm': mime, 's': snap});
+  static ExternalOrigin? fromJson(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final j = jsonDecode(raw);
+      if (j is! Map || (j['u'] ?? '').toString().isEmpty) return null;
+      return ExternalOrigin(
+          uri: j['u'].toString(),
+          name: (j['n'] ?? '').toString(),
+          mime: (j['m'] ?? '').toString(),
+          snap: (j['s'] ?? '').toString());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String keyOf(bool batch) => batch ? 'extOriginBatch' : 'extOriginReceipts';
+  static Future<ExternalOrigin?> load(bool batch) async =>
+      fromJson((await SharedPreferences.getInstance()).getString(keyOf(batch)));
+  static Future<void> store(bool batch, ExternalOrigin? o) async {
+    final p = await SharedPreferences.getInstance();
+    if (o == null) {
+      await p.remove(keyOf(batch));
+    } else {
+      await p.setString(keyOf(batch), o.toJson());
+    }
+  }
+}
+
+class ExternalSaveError implements Exception {
+  final String message;
+  final bool offerNew; // ينفع نعرض «إنشاء ملف جديد» بديل
+  const ExternalSaveError(this.message, {this.offerNew = false});
+  @override
+  String toString() => message;
+}
+
+/// حفظ تعديل ملف مفتوح من بره: على نفس الملف في مكانه، أو ملف جديد
+/// بمختار النظام. مفيش حفظ صامت في مكان تاني أبداً.
+class ExternalSave {
+  static String fileSnap(String path) {
+    try {
+      final f = File(path);
+      if (!f.existsSync()) return '$path#missing';
+      final st = f.statSync();
+      return '$path#${st.size}#${st.modified.millisecondsSinceEpoch}';
+    } catch (_) {
+      return '$path#err';
+    }
+  }
+
+  static String snapOf(List<String> paths, [String extra = '']) =>
+      '${[for (final p in paths) fileSnap(p)].join('|')}#$extra';
+
+  static String extOf(String name, String mime, String fallback) {
+    final n = name.toLowerCase();
+    for (final e in ['pdf', 'png', 'jpg', 'jpeg', 'webp']) {
+      if (n.endsWith('.$e')) return e == 'jpeg' ? 'jpg' : e;
+    }
+    return switch (mime) {
+      'application/pdf' => 'pdf',
+      'image/png' => 'png',
+      'image/webp' => 'webp',
+      'image/jpeg' => 'jpg',
+      _ => fallback,
+    };
+  }
+
+  static String mimeOfExt(String ext) => switch (ext) {
+        'pdf' => 'application/pdf',
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+        _ => 'image/jpeg',
+      };
+
+  /// اسم مقترح للملف الجديد: نفس اسم الأصل + «معدّل» (يقدر يغيّره في المختار).
+  static String suggestedName(ExternalOrigin o, String ext) {
+    var base = o.name.trim();
+    base = base.replaceAll(RegExp(r'\.[^.]+$'), '');
+    if (base.isEmpty) base = 'ملف';
+    return '$base معدّل.$ext';
+  }
+
+  /// الصورة المعدّلة طالعة JPEG؛ لو الأصل PNG بنحوّلها PNG عشان الامتداد
+  /// والنوع يفضلوا صح في نفس الملف.
+  static Future<Uint8List> asFormat(Uint8List jpg, String ext) async {
+    if (ext == 'webp') {
+      final sz = await imageSize(jpg);
+      return FlutterImageCompress.compressWithList(jpg,
+          minWidth: sz.w, minHeight: sz.h, quality: 92, format: CompressFormat.webp);
+    }
+    if (ext != 'png') return jpg;
+    final img = await decodeImage(jpg);
+    try {
+      final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+      if (bd == null) throw const ExternalSaveError('تعذر تجهيز الصورة بصيغة PNG');
+      return bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
+    } finally {
+      img.dispose();
+    }
+  }
+
+  /// PDF بصفحات الصور زي ما هي بالظبط (كل صفحة على مقاس صورتها، من غير
+  /// ورقة ولا هوامش جديدة) — للحفظ على ملف PDF الأصلي من السكانر.
+  static Future<Uint8List> plainPdf(List<Uint8List> pageBytes) async {
+    final doc = pw.Document();
+    for (final raw in pageBytes) {
+      final bytes = await pdfPageJpeg(raw);
+      final sz = await imageSize(bytes);
+      const w = 595.0;
+      final h = sz.w > 0 ? w * sz.h / sz.w : w;
+      final image = pw.MemoryImage(bytes);
+      doc.addPage(pw.Page(
+        pageFormat: PdfPageFormat(w, h),
+        margin: pw.EdgeInsets.zero,
+        build: (_) => pw.Image(image, width: w, height: h),
+      ));
+      await Future.delayed(Duration.zero);
+    }
+    return doc.save();
+  }
+
+  static Future<bool> canWrite(String uri) async {
+    if (uri.isEmpty) return false;
+    try {
+      return await OpenedFiles._ch.invokeMethod<bool>('canWrite', {'uri': uri}) ?? false;
+    } catch (e, st) {
+      AppLog.e('extSave.canWrite', e, st);
+      return false;
+    }
+  }
+
+  /// كتابة ملف جاهز فوق عنوان بره. بيرجّع null على النجاح أو رسالة الخطأ.
+  static Future<String?> writeUri(String uri, String path) async {
+    try {
+      final r = await OpenedFiles._ch
+          .invokeMapMethod<String, Object?>('writeUri', {'uri': uri, 'path': path});
+      if (r?['ok'] == true) return null;
+      return (r?['error'] ?? 'تعذر الكتابة على الملف').toString();
+    } catch (e, st) {
+      AppLog.e('extSave.writeUri', e, st);
+      return errText(e);
+    }
+  }
+
+  /// إنشاء ملف جديد بمختار النظام (الموظف يختار المكان والاسم بنفسه).
+  /// null = لغى الاختيار، ومفيش حاجة اتحفظت في أي مكان.
+  static Future<OpenedFile?> createFile(String name, String mime) async {
+    final r = await OpenedFiles._ch
+        .invokeMethod<Object?>('createFile', {'name': name, 'mime': mime});
+    return OpenedFile.fromMap(r);
+  }
+}
+
+/// شريط بيظهر أول ما ملف مفتوح من بره يتعدّل: حفظ على نفس الملف أو ملف جديد.
+Widget externalSaveBar(
+    {required String name,
+    required bool busy,
+    required VoidCallback onSame,
+    required VoidCallback onNew}) {
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+    child: Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(children: [
+            const Icon(Icons.save_rounded, size: 20),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text('الملف اتعدّل ولسه متحفظش: $name',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis)),
+          ]),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: busy ? null : onSame,
+                icon: busy
+                    ? const SizedBox(
+                        width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.save_rounded, size: 18),
+                label: const Text('حفظ على نفس الملف'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: busy ? null : onNew,
+                icon: const Icon(Icons.note_add_rounded, size: 18),
+                label: const Text('إنشاء ملف جديد'),
+              ),
+            ),
+          ]),
+        ]),
+      ),
+    ),
+  );
+}
+
+/// سؤال الحفظ عند الخروج وفي تعديل لسه متحفظش على الأصل.
+/// بيرجّع 'same' أو 'new' أو 'exit' (خروج من غير حفظ) أو null (إلغاء/فضل).
+Future<String?> askExternalSave(BuildContext context, String name) {
+  return showDialog<String>(
+    context: context,
+    builder: (c) => Directionality(
+      textDirection: TextDirection.rtl,
+      child: AlertDialog(
+        title: const Text('حفظ التعديلات؟'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('عدّلت على «$name» والتعديل لسه متحفظش على الملف الأصلي.'),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => Navigator.pop(c, 'same'),
+              icon: const Icon(Icons.save_rounded, size: 18),
+              label: const Text('حفظ على نفس الملف'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () => Navigator.pop(c, 'new'),
+              icon: const Icon(Icons.note_add_rounded, size: 18),
+              label: const Text('إنشاء ملف جديد'),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            TextButton(
+                onPressed: () => Navigator.pop(c, 'exit'),
+                child: const Text('خروج من غير حفظ')),
+            TextButton(onPressed: () => Navigator.pop(c), child: const Text('إلغاء')),
+          ]),
+        ]),
+      ),
+    ),
+  );
+}
+
+/// الأصل مش قابل للكتابة (أو الحفظ عليه مش نافع): رسالة واضحة واختيار
+/// إنشاء جديد، من غير ما نحفظ في مكان تاني من ورانا. true = إنشاء جديد.
+Future<bool> askExternalNewInstead(BuildContext context, String title, String body) async {
+  final r = await showDialog<bool>(
+    context: context,
+    builder: (c) => Directionality(
+      textDirection: TextDirection.rtl,
+      child: AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(c, true),
+            icon: const Icon(Icons.note_add_rounded, size: 18),
+            label: const Text('إنشاء ملف جديد'),
+          ),
+        ],
+      ),
+    ),
+  );
+  return r == true;
+}
+
 class MainScreen extends StatefulWidget {
   final Session session;
   const MainScreen({super.key, required this.session});
@@ -9071,8 +9381,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (paths.isEmpty || !mounted) return;
     _openingFiles = true;
     try {
-      final images = paths.where((e) => !OpenedFiles.isPdf(e)).toList();
-      final pdfs = paths.where(OpenedFiles.isPdf).toList();
+      final images = paths.where((e) => !e.isPdf).toList();
+      final pdfs = paths.where((e) => e.isPdf).toList();
       if (images.isNotEmpty) await _importBatchImages(images);
       if (pdfs.isNotEmpty && mounted) await _importExternalPdfs(pdfs);
     } finally {
@@ -9108,24 +9418,30 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   /// صورة من بره = باتش: صورة واحدة تبقى صورة الباتش، وأكتر من صورة يبقوا
   /// باتشات جنب بعض (زي «ضيف باتش») وينفع تضيف صورة باتش تانية من جوه.
-  Future<void> _importBatchImages(List<String> paths) async {
+  Future<void> _importBatchImages(List<OpenedFile> files) async {
     List<String> imgs;
     try {
-      imgs = await _withOpenedProgress(
-          'بنفتح الصورة في الباتش…', () => OpenedFiles.imagesToBatchImages(paths));
+      imgs = await _withOpenedProgress('بنفتح الصورة في الباتش…',
+          () => OpenedFiles.imagesToBatchImages([for (final f in files) f.path]));
     } catch (e) {
       if (mounted) snack(context, 'تعذر فتح الصورة في الباتش: ${errText(e)} (الملف في «ملفاتي»)');
       return;
     }
-    await _openBatchImages(imgs);
+    // ملف واحد من بره له أصل نرجع نحفظ عليه؛ أكتر من صورة مفيش ملف واحد نكتب فوقه
+    final origin = files.length == 1 && files.single.uri.isNotEmpty
+        ? ExternalOrigin(
+            uri: files.single.uri, name: files.single.name, mime: files.single.mime)
+        : null;
+    await _openBatchImages(imgs, origin: origin);
   }
 
   /// فتح صور باتش محفوظة جاهزة: اللي كان مفتوح يروح «ملفاتي» الأول،
   /// صورة واحدة تبقى صورة الباتش وأكتر يبقوا باتشات جنب بعض.
-  Future<void> _openBatchImages(List<String> imgs) async {
+  Future<void> _openBatchImages(List<String> imgs, {ExternalOrigin? origin}) async {
     if (!mounted || imgs.isEmpty) return;
     _backToMain();
     await Store.stashCurrent(true); // الباتش اللي كان مفتوح يروح «ملفاتي»
+    await ExternalOrigin.store(true, origin);
     if (imgs.length == 1) {
       await Store.setBatchImg(imgs.single, fresh: true);
     } else {
@@ -9154,15 +9470,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   /// PDF وصل من بره («فتح باستخدام»/مشاركة) أو من زرار الفولدر: بيفتح
   /// ملف إيصالات على التعديل على طول، من غير سؤال.
-  Future<void> _importExternalPdfs(List<String> paths) => _importReceiptPdfs(paths);
+  Future<void> _importExternalPdfs(List<OpenedFile> files) => _importReceiptPdfs(files);
 
   /// PDF من بره = ملف إيصالات: كل صفحة فيه تبقى صفحة في ملف الإيصالات،
   /// وينفع تضيف/تمسح إيصال من جوه بعد ما يفتح.
-  Future<void> _importReceiptPdfs(List<String> paths) async {
+  Future<void> _importReceiptPdfs(List<OpenedFile> files) async {
     List<String> pages;
     try {
-      pages = await _withOpenedProgress(
-          'بنفتح ملف PDF في الإيصالات…', () => OpenedFiles.pdfPagesToReceiptImages(paths));
+      pages = await _withOpenedProgress('بنفتح ملف PDF في الإيصالات…',
+          () => OpenedFiles.pdfPagesToReceiptImages([for (final f in files) f.path]));
     } catch (e) {
       if (mounted) {
         snack(context, 'تعذر فتح ملف PDF: ${errText(e)} (الملف في «ملفاتي»)');
@@ -9172,6 +9488,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (!mounted || pages.isEmpty) return;
     _backToMain();
     await Store.stashCurrent(false); // الإيصالات اللي كانت مفتوحة تروح «ملفاتي»
+    await ExternalOrigin.store(
+        false,
+        files.length == 1 && files.single.uri.isNotEmpty
+            ? ExternalOrigin(
+                uri: files.single.uri, name: files.single.name, mime: files.single.mime)
+            : null);
     for (final pg in pages) {
       await Store.addToDraft(pg);
     }
@@ -9348,10 +9670,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (busy || _openingFiles) return;
     final copy = await _copyForEdit(path);
     if (!mounted) return;
+    final f = OpenedFile(path: copy, name: path.split('/').last);
     if (OpenedFiles.isPdf(path)) {
-      await _importReceiptPdfs([copy]);
+      await _importReceiptPdfs([f]);
     } else {
-      await _importBatchImages([copy]);
+      await _importBatchImages([f]);
     }
   }
 
@@ -9371,7 +9694,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
     final copy = await _copyForEdit(f.file.path);
     if (!mounted) return;
-    await _importReceiptPdfs([copy]);
+    await _importReceiptPdfs([OpenedFile(path: copy, name: f.file.path.split('/').last)]);
   }
 
   /// «افتح ملف للتعديل» (زرار الفولدر شمال «ملفاتي»): مختار النظام بيظهر كل تطبيقات
@@ -9380,7 +9703,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   /// «ملفاتي» الأول).
   Future<void> _pickFileForEdit() async {
     if (busy || _openingFiles) return;
-    String? picked;
+    OpenedFile? picked;
     try {
       picked = await OpenedFiles.pickFile();
     } catch (e, st) {
@@ -9389,7 +9712,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       return;
     }
     if (picked == null || !mounted) return;
-    if (OpenedFiles.isPdf(picked)) {
+    if (picked.isPdf) {
       await _importExternalPdfs([picked]);
     } else {
       await _importBatchImages([picked]);
@@ -10312,8 +10635,179 @@ class _BatchScreenState extends State<BatchScreen> {
     super.initState();
     unawaited(_warmTags());
     unawaited(_loadBatchInit());
+    _extStartWatch();
+    unawaited(ExternalOrigin.load(true).then((o) {
+      _ext = o;
+      if (mounted && img != null) _extBaselineIfNeeded();
+    }));
     _init();
   }
+  // --- حفظ ملف مفتوح من بره على نفس الملف أو ملف جديد ---
+  ExternalOrigin? _ext;
+  bool _extDirty = false;
+  bool _extBusy = false;
+  bool _extLeaving = false;
+  Timer? _extTimer;
+
+  String _extSnapshot() => ExternalSave.snapOf([if (img != null) img!, ...parts],
+      'noTag=$noTag pos=${pos == null ? '' : '${pos!.cx.toStringAsFixed(4)},${pos!.cy.toStringAsFixed(4)},${pos!.s.toStringAsFixed(4)}'}');
+
+  void _extStartWatch() {
+    _extTimer?.cancel();
+    _extTimer = Timer.periodic(const Duration(milliseconds: 900), (_) => _extCheck());
+  }
+
+  /// أول ما الشاشة تجهز: لو ده أول فتح للملف، الحالة الحالية هي الأساس
+  /// (مش تعديل). أي اختلاف بعد كده = تعديل يظهر له اختيار الحفظ.
+  void _extBaselineIfNeeded() {
+    final o = _ext;
+    if (o == null) return;
+    if (o.snap.isEmpty) {
+      o.snap = _extSnapshot();
+      unawaited(_extPersist());
+    }
+    _extCheck();
+  }
+
+  void _extCheck() {
+    final o = _ext;
+    if (!mounted || o == null || o.snap.isEmpty) return;
+    final dirty = _extSnapshot() != o.snap;
+    if (dirty != _extDirty) setState(() => _extDirty = dirty);
+  }
+
+  Future<void> _extPersist() async {
+    await ExternalOrigin.store(true, _ext);
+  }
+
+  Future<({Uint8List bytes, String ext})> _extOutput(bool same) async {
+    final o = _ext!;
+    final path = img;
+    if (path == null) throw const ExternalSaveError('مفيش صورة باتش تحفظها');
+    await _flushPos();
+    final bytes = await composeBatch(path, widget.session);
+    final ext = ExternalSave.extOf(o.name, o.mime, 'jpg');
+    return (bytes: await ExternalSave.asFormat(bytes, ext), ext: ext);
+  }
+
+  /// حفظ التعديل: same = فوق الأصلي بنفس الـ URI في مكانه، وغير كده
+  /// ملف جديد بمختار النظام. بيرجّع true لو اتحفظ فعلاً.
+  Future<bool> _extDoSave(bool same) async {
+    final o = _ext;
+    if (o == null || _extBusy) return false;
+    setState(() => _extBusy = true);
+    File? tmp;
+    try {
+      final out = await _extOutput(same);
+      tmp = File(
+          '${(await Store.dir()).path}/extsave_${DateTime.now().microsecondsSinceEpoch}.${out.ext}');
+      await tmp.writeAsBytes(out.bytes, flush: true);
+      if (!mounted) return false;
+      if (same) {
+        if (!await ExternalSave.canWrite(o.uri)) {
+          if (!mounted) return false;
+          final wantNew = await askExternalNewInstead(
+              context,
+              'الملف الأصلي مش قابل للكتابة',
+              '«${o.name}» اتفتح من مكان مدّاش إذن تعديل على الأصل (زي واتساب)، فمش هنقدر نحفظ عليه في مكانه. مفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
+          if (wantNew && mounted) {
+            setState(() => _extBusy = false);
+            return await _extDoSave(false);
+          }
+          return false;
+        }
+        final err = await ExternalSave.writeUri(o.uri, tmp.path);
+        if (err != null) {
+          if (!mounted) return false;
+          final wantNew = await askExternalNewInstead(
+              context,
+              'تعذر الحفظ على نفس الملف',
+              'حاولنا نكتب فوق «${o.name}» في مكانه ومعرفناش: $err\nمفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
+          if (wantNew && mounted) {
+            setState(() => _extBusy = false);
+            return await _extDoSave(false);
+          }
+          return false;
+        }
+        o.snap = _extSnapshot();
+        await _extPersist();
+        if (mounted) {
+          setState(() => _extDirty = false);
+          snack(context, 'اتحفظ على نفس الملف: ${o.name}');
+        }
+        return true;
+      }
+      final created = await ExternalSave.createFile(
+          ExternalSave.suggestedName(o, out.ext), ExternalSave.mimeOfExt(out.ext));
+      if (created == null || created.uri.isEmpty) return false; // لغى: مفيش حفظ صامت
+      final err = await ExternalSave.writeUri(created.uri, tmp.path);
+      if (err != null) {
+        if (mounted) {
+          snack(context, 'تعذر إنشاء الملف الجديد: $err (مفيش حاجة اتحفظت في مكان تاني)');
+        }
+        return false;
+      }
+      _ext = ExternalOrigin(
+          uri: created.uri,
+          name: created.name.isEmpty ? ExternalSave.suggestedName(o, out.ext) : created.name,
+          mime: created.mime.isEmpty ? ExternalSave.mimeOfExt(out.ext) : created.mime,
+          snap: _extSnapshot());
+      await _extPersist();
+      if (mounted) {
+        setState(() => _extDirty = false);
+        snack(context, 'اتعمل ملف جديد: ${_ext!.name}');
+      }
+      return true;
+    } on ExternalSaveError catch (e) {
+      if (!mounted) return false;
+      if (same && e.offerNew) {
+        final wantNew =
+            await askExternalNewInstead(context, 'مينفعش الحفظ على نفس الملف', e.message);
+        if (wantNew && mounted) {
+          setState(() => _extBusy = false);
+          return await _extDoSave(false);
+        }
+        return false;
+      }
+      snack(context, e.message);
+      return false;
+    } catch (e, st) {
+      AppLog.e('extSave.batch', e, st);
+      if (mounted) snack(context, 'تعذر حفظ التعديل: ${errText(e)}');
+      return false;
+    } finally {
+      if (tmp != null) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
+      }
+      if (mounted && _extBusy) setState(() => _extBusy = false);
+    }
+  }
+
+  /// خروج وفي تعديل متحفظش على الأصل: نفس الاختيارين + خروج من غير حفظ.
+  Future<void> _extAskExit() async {
+    final o = _ext;
+    if (o == null || _extBusy) return;
+    final choice = await askExternalSave(context, o.name);
+    if (!mounted || choice == null) return;
+    if (choice == 'exit') {
+      setState(() => _extLeaving = true);
+      Navigator.pop(context);
+      return;
+    }
+    if (await _extDoSave(choice == 'same') && mounted) Navigator.pop(context);
+  }
+
+  Widget _extBar() => _ext == null || !_extDirty
+      ? const SizedBox.shrink()
+      : externalSaveBar(
+          name: _ext!.name,
+          busy: _extBusy,
+          onSame: () => unawaited(_extDoSave(true)),
+          onNew: () => unawaited(_extDoSave(false)));
+
+
 
   Future<void> _loadBatchInit() async {
     final p = await SharedPreferences.getInstance();
@@ -10435,6 +10929,7 @@ class _BatchScreenState extends State<BatchScreen> {
         aspect = a;
         pos = p;
       });
+      _extBaselineIfNeeded();
     } catch (e) {
       if (mounted) {
         snack(context, 'تعذر فتح الصورة: ${errText(e)}');
@@ -11029,6 +11524,7 @@ class _BatchScreenState extends State<BatchScreen> {
 
   @override
   void dispose() {
+    _extTimer?.cancel();
     final t = _saveT;
     if (t != null && t.isActive) {
       t.cancel();
@@ -11424,7 +11920,12 @@ class _BatchScreenState extends State<BatchScreen> {
   @override
   Widget build(BuildContext context) {
     final ready = img != null && tag != null && pos != null && aspect != null && _binit != null;
-    return Scaffold(
+    return PopScope(
+      canPop: !_extDirty || _extLeaving,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _extDirty && !_extLeaving) unawaited(_extAskExit());
+      },
+      child: Scaffold(
       appBar: AppBar(title: const Text('الباتش'), toolbarHeight: 52, actions: [
         // «ضيف باتش» اتنقل للصف اللي تحت (جنب «السيستم» و«اظبط الصورة»)
         if (img != null)
@@ -11443,6 +11944,8 @@ class _BatchScreenState extends State<BatchScreen> {
             child: ValueListenableBuilder<bool>(
               valueListenable: _sysReady,
               builder: (_, sysOk, __) => Column(mainAxisSize: MainAxisSize.min, children: [
+                _extBar(),
+                if (_extDirty) const SizedBox(height: 8),
                 _actionsRow(sysOk),
                 const SizedBox(height: 8),
                 SizedBox(
@@ -11548,6 +12051,7 @@ class _BatchScreenState extends State<BatchScreen> {
                 ),
               ]);
             }),
+      ),
     );
   }
 }
@@ -17180,11 +17684,182 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   @override
   void initState() {
     super.initState();
+    _extStartWatch();
+    unawaited(ExternalOrigin.load(false).then((o) {
+      _ext = o;
+      if (mounted && loaded) _extBaselineIfNeeded();
+    }));
     _load();
   }
 
+  // --- حفظ ملف مفتوح من بره على نفس الملف أو ملف جديد ---
+  ExternalOrigin? _ext;
+  bool _extDirty = false;
+  bool _extBusy = false;
+  bool _extLeaving = false;
+  Timer? _extTimer;
+
+  String _extSnapshot() => ExternalSave.snapOf(imgs, 'noTags=${(noTags.toList()..sort()).join(',')}');
+
+  void _extStartWatch() {
+    _extTimer?.cancel();
+    _extTimer = Timer.periodic(const Duration(milliseconds: 900), (_) => _extCheck());
+  }
+
+  /// أول ما الشاشة تجهز: لو ده أول فتح للملف، الحالة الحالية هي الأساس
+  /// (مش تعديل). أي اختلاف بعد كده = تعديل يظهر له اختيار الحفظ.
+  void _extBaselineIfNeeded() {
+    final o = _ext;
+    if (o == null) return;
+    if (o.snap.isEmpty) {
+      o.snap = _extSnapshot();
+      unawaited(_extPersist());
+    }
+    _extCheck();
+  }
+
+  void _extCheck() {
+    final o = _ext;
+    if (!mounted || o == null || o.snap.isEmpty) return;
+    final dirty = _extSnapshot() != o.snap;
+    if (dirty != _extDirty) setState(() => _extDirty = dirty);
+  }
+
+  Future<void> _extPersist() async {
+    await ExternalOrigin.store(false, _ext);
+  }
+
+  Future<({Uint8List bytes, String ext})> _extOutput(bool same) async {
+    final o = _ext!;
+    if (imgs.isEmpty) {
+      throw ExternalSaveError(
+          'مفيش صفحات في «${o.name}» دلوقتي، فمش هنكتب ملف فاضي فوق الأصلي. ضيف صفحة أو اخرج من غير حفظ.');
+    }
+    final f = await buildReceiptsPdf(widget.session, List.of(imgs));
+    return (bytes: await f.readAsBytes(), ext: 'pdf');
+  }
+
+  /// حفظ التعديل: same = فوق الأصلي بنفس الـ URI في مكانه، وغير كده
+  /// ملف جديد بمختار النظام. بيرجّع true لو اتحفظ فعلاً.
+  Future<bool> _extDoSave(bool same) async {
+    final o = _ext;
+    if (o == null || _extBusy) return false;
+    setState(() => _extBusy = true);
+    File? tmp;
+    try {
+      final out = await _extOutput(same);
+      tmp = File(
+          '${(await Store.dir()).path}/extsave_${DateTime.now().microsecondsSinceEpoch}.${out.ext}');
+      await tmp.writeAsBytes(out.bytes, flush: true);
+      if (!mounted) return false;
+      if (same) {
+        if (!await ExternalSave.canWrite(o.uri)) {
+          if (!mounted) return false;
+          final wantNew = await askExternalNewInstead(
+              context,
+              'الملف الأصلي مش قابل للكتابة',
+              '«${o.name}» اتفتح من مكان مدّاش إذن تعديل على الأصل (زي واتساب)، فمش هنقدر نحفظ عليه في مكانه. مفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
+          if (wantNew && mounted) {
+            setState(() => _extBusy = false);
+            return await _extDoSave(false);
+          }
+          return false;
+        }
+        final err = await ExternalSave.writeUri(o.uri, tmp.path);
+        if (err != null) {
+          if (!mounted) return false;
+          final wantNew = await askExternalNewInstead(
+              context,
+              'تعذر الحفظ على نفس الملف',
+              'حاولنا نكتب فوق «${o.name}» في مكانه ومعرفناش: $err\nمفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
+          if (wantNew && mounted) {
+            setState(() => _extBusy = false);
+            return await _extDoSave(false);
+          }
+          return false;
+        }
+        o.snap = _extSnapshot();
+        await _extPersist();
+        if (mounted) {
+          setState(() => _extDirty = false);
+          snack(context, 'اتحفظ على نفس الملف: ${o.name}');
+        }
+        return true;
+      }
+      final created = await ExternalSave.createFile(
+          ExternalSave.suggestedName(o, out.ext), ExternalSave.mimeOfExt(out.ext));
+      if (created == null || created.uri.isEmpty) return false; // لغى: مفيش حفظ صامت
+      final err = await ExternalSave.writeUri(created.uri, tmp.path);
+      if (err != null) {
+        if (mounted) {
+          snack(context, 'تعذر إنشاء الملف الجديد: $err (مفيش حاجة اتحفظت في مكان تاني)');
+        }
+        return false;
+      }
+      _ext = ExternalOrigin(
+          uri: created.uri,
+          name: created.name.isEmpty ? ExternalSave.suggestedName(o, out.ext) : created.name,
+          mime: created.mime.isEmpty ? ExternalSave.mimeOfExt(out.ext) : created.mime,
+          snap: _extSnapshot());
+      await _extPersist();
+      if (mounted) {
+        setState(() => _extDirty = false);
+        snack(context, 'اتعمل ملف جديد: ${_ext!.name}');
+      }
+      return true;
+    } on ExternalSaveError catch (e) {
+      if (!mounted) return false;
+      if (same && e.offerNew) {
+        final wantNew =
+            await askExternalNewInstead(context, 'مينفعش الحفظ على نفس الملف', e.message);
+        if (wantNew && mounted) {
+          setState(() => _extBusy = false);
+          return await _extDoSave(false);
+        }
+        return false;
+      }
+      snack(context, e.message);
+      return false;
+    } catch (e, st) {
+      AppLog.e('extSave.receipts', e, st);
+      if (mounted) snack(context, 'تعذر حفظ التعديل: ${errText(e)}');
+      return false;
+    } finally {
+      if (tmp != null) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
+      }
+      if (mounted && _extBusy) setState(() => _extBusy = false);
+    }
+  }
+
+  /// خروج وفي تعديل متحفظش على الأصل: نفس الاختيارين + خروج من غير حفظ.
+  Future<void> _extAskExit() async {
+    final o = _ext;
+    if (o == null || _extBusy) return;
+    final choice = await askExternalSave(context, o.name);
+    if (!mounted || choice == null) return;
+    if (choice == 'exit') {
+      setState(() => _extLeaving = true);
+      Navigator.pop(context);
+      return;
+    }
+    if (await _extDoSave(choice == 'same') && mounted) Navigator.pop(context);
+  }
+
+  Widget _extBar() => _ext == null || !_extDirty
+      ? const SizedBox.shrink()
+      : externalSaveBar(
+          name: _ext!.name,
+          busy: _extBusy,
+          onSame: () => unawaited(_extDoSave(true)),
+          onNew: () => unawaited(_extDoSave(false)));
+
+
   @override
   void dispose() {
+    _extTimer?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -17226,6 +17901,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       filter = fl;
       loaded = true;
     });
+    _extBaselineIfNeeded();
     final lost = await takeLostPick('receipts');
     if (lost != null && mounted) {
       await _saveAll([lost]);
@@ -17628,7 +18304,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   Future<void> _openPdfIntoFile() async {
     String? pdf;
     try {
-      pdf = await OpenedFiles.pickFile(pdfOnly: true);
+      pdf = (await OpenedFiles.pickFile(pdfOnly: true))?.path;
     } catch (e, st) {
       AppLog.e('receipts.pickPdf', e, st);
       if (mounted) snack(context, 'تعذر فتح اختيار ملف PDF');
@@ -18086,7 +18762,12 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return PopScope(
+      canPop: !_extDirty || _extLeaving,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _extDirty && !_extLeaving) unawaited(_extAskExit());
+      },
+      child: Scaffold(
       appBar: AppBar(
           title: Text(imgs.isEmpty
               ? 'إيصالات الدفع'
@@ -18188,6 +18869,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
+              _extBar(),
+              if (_extDirty) const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
                 child: FilterBar(
@@ -18260,6 +18943,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           ),
         ),
       ]),
+      ),
     );
   }
 }
@@ -18643,6 +19327,11 @@ class ScanDoc {
   final int created;
   int updated;
   String kind; // doc | card
+  // أصل المستند لو اتفتح من بره (واتساب/مختار النظام): الحفظ يرجع عليه
+  String extUri = '';
+  String extName = '';
+  String extMime = '';
+  String extSnap = '';
   final List<ScanPage> pages;
   final List<String> pdfs; // كل PDF اتعمل للمستند (محفوظ في «ملفاتي»)
   ScanDoc({
@@ -18675,6 +19364,7 @@ class ScanDoc {
         'u': updated,
         'k': kind,
         'pg': [for (final p in pages) p.toJson()],
+        if (extUri.isNotEmpty) 'ext': [extUri, extName, extMime, extSnap],
         if (pdfs.isNotEmpty) 'pdf': pdfs,
       };
 
@@ -18689,7 +19379,7 @@ class ScanDoc {
       }
     }
     int n(Object? v) => v is num ? v.toInt() : 0;
-    return ScanDoc(
+    final doc = ScanDoc(
       id: j['id'] as String,
       name: (j['n'] is String && (j['n'] as String).trim().isNotEmpty) ? j['n'] as String : 'مستند',
       created: n(j['c']),
@@ -18702,6 +19392,14 @@ class ScanDoc {
             if (x is String) x
       ],
     );
+    final ext = j['ext'];
+    if (ext is List && ext.isNotEmpty && ext.first is String) {
+      doc.extUri = ext[0] as String;
+      if (ext.length > 1 && ext[1] is String) doc.extName = ext[1] as String;
+      if (ext.length > 2 && ext[2] is String) doc.extMime = ext[2] as String;
+      if (ext.length > 3 && ext[3] is String) doc.extSnap = ext[3] as String;
+    }
+    return doc;
   }
 }
 
@@ -18976,16 +19674,18 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
   /// (PDF بصفحاته، وصورة صفحة واحدة) ويتعدّل من جوه السكانر.
   Future<void> _openFile() async {
     if (busy) return;
-    String? picked;
+    OpenedFile? pickedFile;
     try {
-      picked = await OpenedFiles.pickFile();
+      pickedFile = await OpenedFiles.pickFile();
     } catch (e, st) {
       AppLog.e('scanHome.pickFile', e, st);
       if (mounted) snack(context, 'تعذر فتح اختيار الملف');
       return;
     }
-    if (picked == null || !mounted) return;
-    final base = picked.split('/').last.replaceAll(RegExp(r'\.[^.]+$'), '');
+    if (pickedFile == null || !mounted) return;
+    final picked = pickedFile.path;
+    final base = (pickedFile.name.isEmpty ? picked.split('/').last : pickedFile.name)
+        .replaceAll(RegExp(r'\.[^.]+$'), '');
     setState(() {
       busy = true;
       progress = 'بنفتح الملف في السكانر…';
@@ -19003,6 +19703,11 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
       }
       final d = ScanDoc.fresh();
       if (base.trim().isNotEmpty) d.name = base.trim();
+      if (pickedFile.uri.isNotEmpty) {
+        d.extUri = pickedFile.uri;
+        d.extName = pickedFile.name;
+        d.extMime = pickedFile.mime;
+      }
       d.pages.addAll([for (final x in pages) ScanPage(x)]);
       await ScanDocs.put(d);
       if (!mounted) return;
@@ -19642,11 +20347,193 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
   @override
   void initState() {
     super.initState();
+    _extStartWatch();
     _init();
   }
 
+  // --- حفظ ملف مفتوح من بره على نفس الملف أو ملف جديد ---
+  ExternalOrigin? _ext;
+  bool _extDirty = false;
+  bool _extBusy = false;
+  bool _extLeaving = false;
+  Timer? _extTimer;
+
+  String _extSnapshot() => ExternalSave.snapOf([for (final pg in pages) pg.path],
+      [for (final pg in pages) for (final m in pg.marks) '${m.png}:${m.cx}:${m.cy}:${m.w}'].join(','));
+
+  void _extStartWatch() {
+    _extTimer?.cancel();
+    _extTimer = Timer.periodic(const Duration(milliseconds: 900), (_) => _extCheck());
+  }
+
+  /// أول ما الشاشة تجهز: لو ده أول فتح للملف، الحالة الحالية هي الأساس
+  /// (مش تعديل). أي اختلاف بعد كده = تعديل يظهر له اختيار الحفظ.
+  void _extBaselineIfNeeded() {
+    final o = _ext;
+    if (o == null) return;
+    if (o.snap.isEmpty) {
+      o.snap = _extSnapshot();
+      unawaited(_extPersist());
+    }
+    _extCheck();
+  }
+
+  void _extCheck() {
+    final o = _ext;
+    if (!mounted || o == null || o.snap.isEmpty) return;
+    final dirty = _extSnapshot() != o.snap;
+    if (dirty != _extDirty) setState(() => _extDirty = dirty);
+  }
+
+  Future<void> _extPersist() async {
+    final d = doc; if (d != null) { d.extUri = _ext?.uri ?? ''; d.extName = _ext?.name ?? ''; d.extMime = _ext?.mime ?? ''; d.extSnap = _ext?.snap ?? ''; await ScanDocs.put(d); }
+  }
+
+  Future<({Uint8List bytes, String ext})> _extOutput(bool same) async {
+    final o = _ext!;
+    if (pages.isEmpty) {
+      throw const ExternalSaveError(
+          'مفيش صفحات في المستند دلوقتي، فمش هنكتب ملف فاضي فوق الأصلي. ضيف صفحة أو اخرج من غير حفظ.');
+    }
+    if (o.isPdf || pages.length > 1) {
+      if (same && !o.isPdf) {
+        throw const ExternalSaveError(
+            'الملف الأصلي صورة واحدة والمستند بقى أكتر من صفحة، فمينفعش يتحفظ عليه. اعمل ملف PDF جديد.',
+            offerNew: true);
+      }
+      final pageBytes = <Uint8List>[
+        for (final pg in pages)
+          pg.marks.isEmpty ? await File(pg.path).readAsBytes() : await _withMarks(pg)
+      ];
+      return (bytes: await ExternalSave.plainPdf(pageBytes), ext: 'pdf');
+    }
+    final pg = pages.single;
+    final raw = pg.marks.isEmpty ? await File(pg.path).readAsBytes() : await _withMarks(pg);
+    final ext = ExternalSave.extOf(o.name, o.mime, 'jpg');
+    return (bytes: await ExternalSave.asFormat(raw, ext), ext: ext);
+  }
+
+  /// حفظ التعديل: same = فوق الأصلي بنفس الـ URI في مكانه، وغير كده
+  /// ملف جديد بمختار النظام. بيرجّع true لو اتحفظ فعلاً.
+  Future<bool> _extDoSave(bool same) async {
+    final o = _ext;
+    if (o == null || _extBusy) return false;
+    setState(() => _extBusy = true);
+    File? tmp;
+    try {
+      final out = await _extOutput(same);
+      tmp = File(
+          '${(await Store.dir()).path}/extsave_${DateTime.now().microsecondsSinceEpoch}.${out.ext}');
+      await tmp.writeAsBytes(out.bytes, flush: true);
+      if (!mounted) return false;
+      if (same) {
+        if (!await ExternalSave.canWrite(o.uri)) {
+          if (!mounted) return false;
+          final wantNew = await askExternalNewInstead(
+              context,
+              'الملف الأصلي مش قابل للكتابة',
+              '«${o.name}» اتفتح من مكان مدّاش إذن تعديل على الأصل (زي واتساب)، فمش هنقدر نحفظ عليه في مكانه. مفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
+          if (wantNew && mounted) {
+            setState(() => _extBusy = false);
+            return await _extDoSave(false);
+          }
+          return false;
+        }
+        final err = await ExternalSave.writeUri(o.uri, tmp.path);
+        if (err != null) {
+          if (!mounted) return false;
+          final wantNew = await askExternalNewInstead(
+              context,
+              'تعذر الحفظ على نفس الملف',
+              'حاولنا نكتب فوق «${o.name}» في مكانه ومعرفناش: $err\nمفيش حاجة اتحفظت في مكان تاني. تقدر تعمل ملف جديد بالتعديل وتختار مكانه بنفسك.');
+          if (wantNew && mounted) {
+            setState(() => _extBusy = false);
+            return await _extDoSave(false);
+          }
+          return false;
+        }
+        o.snap = _extSnapshot();
+        await _extPersist();
+        if (mounted) {
+          setState(() => _extDirty = false);
+          snack(context, 'اتحفظ على نفس الملف: ${o.name}');
+        }
+        return true;
+      }
+      final created = await ExternalSave.createFile(
+          ExternalSave.suggestedName(o, out.ext), ExternalSave.mimeOfExt(out.ext));
+      if (created == null || created.uri.isEmpty) return false; // لغى: مفيش حفظ صامت
+      final err = await ExternalSave.writeUri(created.uri, tmp.path);
+      if (err != null) {
+        if (mounted) {
+          snack(context, 'تعذر إنشاء الملف الجديد: $err (مفيش حاجة اتحفظت في مكان تاني)');
+        }
+        return false;
+      }
+      _ext = ExternalOrigin(
+          uri: created.uri,
+          name: created.name.isEmpty ? ExternalSave.suggestedName(o, out.ext) : created.name,
+          mime: created.mime.isEmpty ? ExternalSave.mimeOfExt(out.ext) : created.mime,
+          snap: _extSnapshot());
+      await _extPersist();
+      if (mounted) {
+        setState(() => _extDirty = false);
+        snack(context, 'اتعمل ملف جديد: ${_ext!.name}');
+      }
+      return true;
+    } on ExternalSaveError catch (e) {
+      if (!mounted) return false;
+      if (same && e.offerNew) {
+        final wantNew =
+            await askExternalNewInstead(context, 'مينفعش الحفظ على نفس الملف', e.message);
+        if (wantNew && mounted) {
+          setState(() => _extBusy = false);
+          return await _extDoSave(false);
+        }
+        return false;
+      }
+      snack(context, e.message);
+      return false;
+    } catch (e, st) {
+      AppLog.e('extSave.scan', e, st);
+      if (mounted) snack(context, 'تعذر حفظ التعديل: ${errText(e)}');
+      return false;
+    } finally {
+      if (tmp != null) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
+      }
+      if (mounted && _extBusy) setState(() => _extBusy = false);
+    }
+  }
+
+  /// خروج وفي تعديل متحفظش على الأصل: نفس الاختيارين + خروج من غير حفظ.
+  Future<void> _extAskExit() async {
+    final o = _ext;
+    if (o == null || _extBusy) return;
+    final choice = await askExternalSave(context, o.name);
+    if (!mounted || choice == null) return;
+    if (choice == 'exit') {
+      setState(() => _extLeaving = true);
+      Navigator.pop(context);
+      return;
+    }
+    if (await _extDoSave(choice == 'same') && mounted) Navigator.pop(context);
+  }
+
+  Widget _extBar() => _ext == null || !_extDirty
+      ? const SizedBox.shrink()
+      : externalSaveBar(
+          name: _ext!.name,
+          busy: _extBusy,
+          onSame: () => unawaited(_extDoSave(true)),
+          onNew: () => unawaited(_extDoSave(false)));
+
+
   @override
   void dispose() {
+    _extTimer?.cancel();
     pager.dispose();
     super.dispose();
   }
@@ -19666,6 +20553,11 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
       d.pages.removeWhere((e) => !File(e.path).existsSync());
       if (!mounted) return;
       setState(() => doc = d);
+      if (d.extUri.isNotEmpty) {
+        _ext = ExternalOrigin(
+            uri: d.extUri, name: d.extName, mime: d.extMime, snap: d.extSnap);
+        _extBaselineIfNeeded();
+      }
       // صورة رجعت بعد ما أندرويد قفل التطبيق وهو في المعرض/الكاميرا
       final lost = await takeLostPick('scanner');
       if (lost != null && mounted) {
@@ -19738,7 +20630,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     }
     String? picked;
     try {
-      picked = await OpenedFiles.pickFile();
+      picked = (await OpenedFiles.pickFile())?.path;
     } catch (e, st) {
       AppLog.e('scanner.pickFile', e, st);
       if (mounted) snack(context, 'تعذر فتح اختيار الملف');
@@ -20748,7 +21640,12 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     final cs = Theme.of(context).colorScheme;
     final d = doc;
     final srcLabel = kScanSources.firstWhere((e) => e.$1 == source, orElse: () => kScanSources.first);
-    return Scaffold(
+    return PopScope(
+      canPop: !_extDirty || _extLeaving,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _extDirty && !_extLeaving) unawaited(_extAskExit());
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: InkWell(
           onTap: d == null ? null : _rename,
@@ -20847,6 +21744,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                       ),
                     ),
                   ),
+                _extBar(),
                 if (pages.isNotEmpty) _strip(cs, d),
                 if (pages.isNotEmpty)
                   Padding(
@@ -20903,6 +21801,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
                   ]),
                 ),
               ]),
+      ),
       ),
     );
   }
