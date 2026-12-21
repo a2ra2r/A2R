@@ -19163,6 +19163,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   String _ocrProgress = '';
   bool _ocrRunning = false;
   String? _selected; // الصورة المحددة: الإيصال الجديد بيتحط جواها (خانة فاضية ٣×٥)
+  final Set<String> _shareSel = {}; // تحديد أكتر من صورة للمشاركة (واحدة بس = تحديد الإضافة جواها)
 
   /// حالة الورقة/المحفوظ/التحديد بتتنقل للمسار الجديد بعد أي تعديل،
   /// فالورقة عمرها ما تظهر لوحدها على صفحة ملف اتعدّلت (تنضاف بس لما يضيفها بنفسه).
@@ -19170,6 +19171,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     if (noTags.remove(old)) noTags.add(neu);
     if (kept.remove(old)) kept.add(neu);
     if (_selected == old) _selected = neu;
+    if (_shareSel.remove(old)) _shareSel.add(neu);
   }
 
   /// زرار ورقة البيانات تبديل إظهار/إخفاء بإيد الموظف بس: دوسة تظهرها
@@ -19612,7 +19614,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       built = b;
       filter = fl;
       loaded = true;
-      if (_selected != null && !d.contains(_selected)) _selected = null;
+      _shareSel.removeWhere((p) => !d.contains(p));
+      _selected = _shareSel.length == 1 ? _shareSel.first : null;
     });
     if (fromUndo) return;
     unawaited(_extBaselineIfNeeded());
@@ -19875,10 +19878,85 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
 
 
   void _toggleSelect(String path) {
-    setState(() => _selected = _selected == path ? null : path);
-    if (_selected != null) {
-      snack(context, 'الصورة دي محددة: الإيصال الجديد هينزل في مكان فاضي جواها وتقدر تتحكم في مكانه وحجمه');
+    setState(() {
+      if (!_shareSel.remove(path)) _shareSel.add(path);
+      // صورة واحدة محددة = الإضافة جواها زي ما كانت، وأكتر من واحدة = تحديد للمشاركة بس
+      _selected = _shareSel.length == 1 ? _shareSel.first : null;
+    });
+    if (_shareSel.length == 1) {
+      snack(context, 'الصورة دي محددة: الإيصال الجديد هينزل في مكان فاضي جواها وتقدر تتحكم في مكانه وحجمه، وزر المشاركة هيشاركها هي');
+    } else if (_shareSel.length > 1) {
+      snack(context, 'محدد ${_shareSel.length} صورة — زر المشاركة هيشارك المحدد بس');
     }
+  }
+
+  /// مشاركة صورة واحدة (أو المحدد كله لو في تحديد): يختار صورة ولا PDF.
+  /// نفس الصفحة النهائية بالورقة، ومبيعلّمش الملف إنه اتبعت.
+  Future<void> _sharePage(String path, BuildContext ctx) async {
+    final targets = _shareSel.isNotEmpty
+        ? [for (final p in imgs) if (_shareSel.contains(p)) p]
+        : [path];
+    if (targets.isEmpty) return;
+    final n = targets.length;
+    final c = await showModalBottomSheet<String>(
+      context: ctx,
+      showDragHandle: true,
+      builder: (bctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.image_rounded),
+            title: Text(n > 1 ? 'مشاركة $n صورة' : 'مشاركة صورة'),
+            onTap: () => Navigator.pop(bctx, 'img'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.picture_as_pdf_rounded),
+            title: Text(n > 1 ? 'مشاركة PDF فيه $n صفحة' : 'مشاركة PDF'),
+            onTap: () => Navigator.pop(bctx, 'pdf'),
+          ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (c == null || !mounted) return;
+    setState(() {
+      busy = true;
+      progress = '0/$n';
+    });
+    final files = <String>[];
+    try {
+      if (c == 'pdf') {
+        final f = await buildReceiptsPdf(widget.session, targets,
+            onProgress: (d, t) {
+          if (mounted) setState(() => progress = '$d/$t');
+        });
+        files.add(f.path);
+      } else {
+        final dir = Directory(
+            '${(await getTemporaryDirectory()).path}/share_${DateTime.now().microsecondsSinceEpoch}');
+        await dir.create(recursive: true);
+        for (var i = 0; i < n; i++) {
+          final bytes = await composeReceiptImage(targets[i], widget.session,
+              pageLabel: '${i + 1} / $n');
+          final f = File('${dir.path}/${widget.session.pdfName}_${i + 1}.jpg');
+          await f.writeAsBytes(bytes, flush: true);
+          files.add(f.path);
+          if (mounted) setState(() => progress = '${i + 1}/$n');
+        }
+      }
+    } catch (e, st) {
+      AppLog.e('receipts.sharePage', e, st);
+      if (mounted) snack(context, 'تعذر تجهيز المشاركة: ${errText(e)}');
+      files.clear();
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          progress = null;
+        });
+      }
+    }
+    if (files.isEmpty || !ctx.mounted) return;
+    await shareFiles(ctx, files);
   }
 
   /// إيصال واحد جديد (كاميرا/ماسح/معرض) جاهز يتحط جوه الصورة المحددة.
@@ -20127,7 +20205,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       imgs.remove(path);
       noTags.remove(path);
       kept.remove(path);
-      if (_selected == path) _selected = null;
+      _shareSel.remove(path);
+      _selected = _shareSel.length == 1 ? _shareSel.first : null;
       built = null;
     });
     onChanged?.call(); // المعاينة المفتوحة تتحدّث/تتقفل على طول، مش بعد رسالة التراجع
@@ -20377,7 +20456,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   Widget _pageTools(String path, int i,
       {bool dark = false, VoidCallback? refresh, BuildContext? sheetContext}) {
     final cs = Theme.of(context).colorScheme;
-    final selected = _selected == path;
+    final selected = _shareSel.contains(path);
     final base = dark ? Colors.white : null;
     final accent = dark ? kAccent : cs.primary;
     return Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
@@ -20424,6 +20503,14 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                   refresh?.call();
                 }),
       IconButton(
+          tooltip: _shareSel.length > 1
+              ? 'مشاركة المحدد (${_shareSel.length})'
+              : 'مشاركة',
+          icon: Icon(Icons.share_rounded, color: base),
+          onPressed: busy
+              ? null
+              : () => unawaited(_sharePage(path, sheetContext ?? context))),
+      IconButton(
           tooltip: 'مسح',
           icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
           onPressed: (busy && progress != null)
@@ -20461,7 +20548,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
 
   Widget _card(String path, int i, bool searching) {
     final cs = Theme.of(context).colorScheme;
-    final selected = _selected == path;
+    final selected = _shareSel.contains(path);
     return Card(
       shape: selected
           ? RoundedRectangleBorder(
@@ -20510,9 +20597,11 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                   Text('صفحة ${i + 1} من ${imgs.length}${selected ? ' • محددة' : ''}',
                       style: const TextStyle(fontWeight: FontWeight.bold)),
                   Text(
-                      selected
-                          ? 'الإيصال الجديد هيتحط جوه الصورة دي'
-                          : 'اضغط للمعاينة، وحدّدها لو هتضيف إيصال جواها',
+                      selected && _shareSel.length > 1
+                          ? 'محددة للمشاركة (${_shareSel.length} صورة)'
+                          : selected
+                              ? 'الإيصال الجديد هيتحط جوه الصورة دي'
+                              : 'اضغط للمعاينة، وحدّدها لو هتضيف إيصال جواها أو هتشاركها',
                       style: const TextStyle(color: Colors.grey)),
                 ]),
               ),
@@ -20552,6 +20641,26 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                           ? const CircularProgressIndicator()
                           : const Text('لسه مفيش صور', style: TextStyle(fontSize: 16)))
                   : Column(children: [
+                      if (_shareSel.length > 1)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                          child: Card(
+                            color: Theme.of(context).colorScheme.primaryContainer,
+                            child: ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.check_circle_rounded),
+                              title: Text(
+                                  'محدد ${_shareSel.length} صورة — دوس زر المشاركة على أي صورة وهيشارك المحدد بس (صورة أو PDF)'),
+                              trailing: TextButton(
+                                onPressed: () => setState(() {
+                                  _shareSel.clear();
+                                  _selected = null;
+                                }),
+                                child: const Text('إلغاء التحديد'),
+                              ),
+                            ),
+                          ),
+                        ),
                       if (_selected != null && imgs.contains(_selected))
                         Padding(
                           padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -20563,7 +20672,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                               title: Text(
                                   'محدد صورة ${imgs.indexOf(_selected!) + 1}: «تصوير» أو «من المعرض» هيضيف الإيصال جواها في مكان فاضي وتتحكم في مكانه وحجمه، ولو مفيش مكان الصفحة هتكبر على جنب'),
                               trailing: TextButton(
-                                onPressed: () => setState(() => _selected = null),
+                                onPressed: () => setState(() {
+                                  _shareSel.clear();
+                                  _selected = null;
+                                }),
                                 child: const Text('إلغاء التحديد'),
                               ),
                             ),
