@@ -10489,7 +10489,13 @@ class _ZoomImage extends StatefulWidget {
 class _ZoomImageState extends State<_ZoomImage> {
   final _tc = TransformationController();
   Offset _tap = Offset.zero;
+  bool _zoomed = false;
   static const _zoom = 2.5;
+
+  void _syncZoomed() {
+    final z = _tc.value.getMaxScaleOnAxis() > 1.05;
+    if (z != _zoomed && mounted) setState(() => _zoomed = z);
+  }
 
   @override
   void dispose() {
@@ -10505,6 +10511,7 @@ class _ZoomImageState extends State<_ZoomImage> {
       final ty = (-_tap.dy * (_zoom - 1)).clamp(-size.height * (_zoom - 1), 0.0).toDouble();
       _tc.value = Matrix4(_zoom, 0, 0, 0, 0, _zoom, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1);
     }
+    _syncZoomed();
   }
 
   @override
@@ -10521,6 +10528,11 @@ class _ZoomImageState extends State<_ZoomImage> {
                 transformationController: _tc,
                 minScale: 1,
                 maxScale: 8,
+                // هامش زيادة حوالين الصورة عشان تقدر توصل لكل طرف وكل ركن وانت مكبّر
+                boundaryMargin: const EdgeInsets.all(120),
+                panEnabled: _zoomed,
+                onInteractionUpdate: (_) => _syncZoomed(),
+                onInteractionEnd: (_) => _syncZoomed(),
                 child: Center(
                   child: Image.file(
                     File(widget.path),
@@ -11270,6 +11282,7 @@ class ZoomPage extends StatefulWidget {
 class _ZoomPageState extends State<ZoomPage> {
   late final PageController _pc;
   late int _idx;
+  bool _zoomed = false; // الصورة الحالية مكبّرة: تقليب الصفحات يقف والسحب يحرّك الصورة في كل الاتجاهات
 
   int get _count => widget.livePageCount?.call() ?? widget.pages?.length ?? 1;
 
@@ -11326,8 +11339,16 @@ class _ZoomPageState extends State<ZoomPage> {
               ? PageView.builder(
                   controller: _pc,
                   itemCount: count,
+                  // وانت مكبّر، السحب يمين وشمال يحرّك الصورة مش يقلّب الصفحة؛
+                  // التقليب يرجع لما تصغّر الصورة لحجمها الطبيعي
+                  physics: _zoomed
+                      ? const NeverScrollableScrollPhysics()
+                      : const PageScrollPhysics(),
                   onPageChanged: (i) => setState(() => _idx = i),
                   itemBuilder: (_, i) => _ZoomChild(
+                      onZoomChanged: (z) {
+                        if (z != _zoomed && mounted) setState(() => _zoomed = z);
+                      },
                       child: widget.pageBuilder?.call(i) ?? pages![i]),
                 )
               : _ZoomChild(child: widget.child),
@@ -11343,7 +11364,8 @@ class _ZoomPageState extends State<ZoomPage> {
 
 class _ZoomChild extends StatefulWidget {
   final Widget child;
-  const _ZoomChild({required this.child});
+  final void Function(bool zoomed)? onZoomChanged;
+  const _ZoomChild({required this.child, this.onZoomChanged});
   @override
   State<_ZoomChild> createState() => _ZoomChildState();
 }
@@ -11360,15 +11382,24 @@ class _ZoomChildState extends State<_ZoomChild> {
     super.dispose();
   }
 
+  void _setZoomed(bool z) {
+    if (z == _zoomed) return;
+    setState(() => _zoomed = z);
+    widget.onZoomChanged?.call(z);
+  }
+
+  void _syncZoomed() => _setZoomed(_tc.value.getMaxScaleOnAxis() > 1.05);
+
   /// نقرتين: لو متكبرة ترجع للحجم الطبيعي، ولو طبيعية تكبّر عند مكان النقر.
-  void _toggle() {
+  void _toggle(Size size) {
     if (_tc.value.getMaxScaleOnAxis() > 1.05) {
       _tc.value = Matrix4.identity();
-      setState(() => _zoomed = false);
+      _setZoomed(false);
     } else {
-      final tx = -_tap.dx * (_zoom - 1), ty = -_tap.dy * (_zoom - 1);
+      final tx = (-_tap.dx * (_zoom - 1)).clamp(-size.width * (_zoom - 1), 0.0).toDouble();
+      final ty = (-_tap.dy * (_zoom - 1)).clamp(-size.height * (_zoom - 1), 0.0).toDouble();
       _tc.value = Matrix4(_zoom, 0, 0, 0, 0, _zoom, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1);
-      setState(() => _zoomed = true);
+      _setZoomed(true);
     }
   }
 
@@ -11378,16 +11409,16 @@ class _ZoomChildState extends State<_ZoomChild> {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onDoubleTapDown: (d) => _tap = d.localPosition,
-        onDoubleTap: _toggle,
+        onDoubleTap: () => _toggle(Size(cons.maxWidth, cons.maxHeight)),
         child: InteractiveViewer(
           transformationController: _tc,
           minScale: 1,
           maxScale: 6,
+          // هامش زيادة حوالين الصورة عشان تقدر توصل لكل طرف وكل ركن وانت مكبّر
+          boundaryMargin: const EdgeInsets.all(120),
           panEnabled: _zoomed,
-          onInteractionUpdate: (_) {
-            final z = _tc.value.getMaxScaleOnAxis() > 1.05;
-            if (z != _zoomed) setState(() => _zoomed = z);
-          },
+          onInteractionUpdate: (_) => _syncZoomed(),
+          onInteractionEnd: (_) => _syncZoomed(),
           // الصفحة كلها باينة من غير قص: تتظبط على عرض الشاشة وطولها
           child: SizedBox(
             width: cons.maxWidth,
