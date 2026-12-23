@@ -16994,24 +16994,24 @@ class _BatchScreenState extends State<BatchScreen> {
   }
 
   /// ماسح جوجل الذكي: صورة واحدة مقصوصة، وبعدها شاشة التعديل على الفلاتر.
-  Future<void> _captureGoogle() async {
+  Future<void> _captureGoogle({bool popIfEmpty = true}) async {
     final paths = await scanImages(context, 1, camFallback: true);
     if (paths.isEmpty || !mounted) {
       if (_scannerFailed) return; // الدالة اللي فوق هتفتح كاميرا A2R
-      if (mounted && img == null) Navigator.pop(context);
+      if (popIfEmpty && mounted && img == null) Navigator.pop(context);
       return;
     }
     final manual = _lastScanManual; // true لو الماسح فشل واتحوّلنا للمعرض
     final saved = await _ingestQuick(paths.first, keepOriginal: !manual);
     if (saved == null) {
-      if (mounted && img == null) Navigator.pop(context);
+      if (popIfEmpty && mounted && img == null) Navigator.pop(context);
       return;
     }
     _lastScanManual = manual;
     if (mounted && await _edit(tab: manual ? 0 : 2, fromCam: true, path: saved)) {
       await Store.retireBatchImg();
       if (mounted) setState(() => img = null);
-      await _captureGoogle(); // إعادة أخذ
+      await _captureGoogle(popIfEmpty: popIfEmpty); // إعادة أخذ
       return;
     }
     if (mounted && img == null) {
@@ -17027,7 +17027,7 @@ class _BatchScreenState extends State<BatchScreen> {
         if (warn != null && mounted) snack(context, warn);
       }));
     }
-    if (mounted && img == null) Navigator.pop(context);
+    if (popIfEmpty && mounted && img == null) Navigator.pop(context);
   }
 
   Future<void> _captureA2R() async {
@@ -17042,6 +17042,16 @@ class _BatchScreenState extends State<BatchScreen> {
         builder: (_) => A2RCameraScreen(
           title: 'الباتش',
           single: true,
+          allowGoogleFull: false,
+          switchScopeLabel: 'الباتش',
+          onRememberEngine: (v) => Store.setScanEngine(v),
+          onSwitchGoogle: (full, remember) async {
+            final before = img;
+            await _captureGoogle(popIfEmpty: false);
+            if (img == before) return null; // اتلغى/فشل: الافتراضي ما يتغيرش
+            if (remember) await Store.setScanEngine(1);
+            return const A2RCamState(close: true);
+          },
           onShot: (p) async {
             _lastScanManual = true; // من غير قص: شاشة التعديل تحدد حدود الورقة تلقائياً
             final saved = await _ingestQuick(p);
@@ -21992,6 +22002,14 @@ class A2RCameraScreen extends StatefulWidget {
   /// السكانر بس: بيسجّل اتجاه الموبايل وقت اللقطة في [gShotTurns] عشان المستند العرضي يطلع معدول.
   /// الباتش والإيصالات مبيفعّلوهاش، فصورهم زي ما هي.
   final bool autoOrient;
+  /// تحويل سريع لماسح جوجل من جوه الكاميرا (full=false: قص بس | full=true: قص + تنضيف).
+  final Future<A2RCamState?> Function(bool full, bool remember)? onSwitchGoogle;
+  /// لو false (زي الباتش)، خيار «جوجل + تنضيف» بيتشال علشان الصورة الخام أنضف للـ OCR.
+  final bool allowGoogleFull;
+  /// اسم القسم في خانة «خليه الاختيار الافتراضي» (مثلاً: الإيصالات / السكانر / الباتش).
+  final String? switchScopeLabel;
+  /// حفظ اختيار «كاميرا A2R» كافتراضي لو الموظف علّم على خانة التذكر.
+  final Future<void> Function(int engine)? onRememberEngine;
   const A2RCameraScreen({
     super.key,
     required this.title,
@@ -22000,6 +22018,10 @@ class A2RCameraScreen extends StatefulWidget {
     this.onFastShot,
     this.onUndoLast,
     this.onGallery,
+    this.onSwitchGoogle,
+    this.allowGoogleFull = true,
+    this.switchScopeLabel,
+    this.onRememberEngine,
     this.receiptQuality = false,
     this.single = false,
     this.count = 0,
@@ -22028,6 +22050,7 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
   bool _ready = false;
   bool _starting = false; // يمنع تشغيل الكاميرا مرتين في نفس الوقت
   bool _shooting = false;
+  bool _switcherOpen = false; // قائمة التبديل مفتوحة: ممنوع تصوير تلقائي وراها
   bool _shutterFlash = false; // وميض أبيض سريع عند الالتقاط في الوضع السريع
   String? _lastShot; // أبعاد آخر صورة اتصوّرت فعلاً (للتأكد من الدقة)
   bool _detailedCapture = false; // Explicit per-session opt-in, never a slower default.
@@ -22445,7 +22468,7 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
         _glareHits = g ? math.min(_glareHits + 1, 6) : math.max(_glareHits - 1, 0);
         glareNow = _glareHits >= 3 || (_glare && _glareHits > 0);
         _meterOnPaper(rawQ, now);
-        if (_autoCap && !_shooting && hasDetail && !isLow && !glareNow &&
+        if (_autoCap && !_shooting && !_switcherOpen && hasDetail && !isLow && !glareNow &&
             now - _focusChangedAt >= 700) {
           final ts = DateTime.now().millisecondsSinceEpoch;
           if (ts - _lastAutoShot > 1100) {
@@ -22807,19 +22830,366 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
     } catch (_) {}
   }
 
-  /// لو كاميرا التطبيق مش شغالة على الموبايل ده: كاميرا النظام بدالها.
+  /// لو كاميرا التطبيق مش شغالة على الموبايل ده (أو من زر تبديل الكاميرا): كاميرا النظام بدالها.
   Future<void> _systemCamera() async {
+    final c = _c;
+    final wasReady = c != null && c.value.isInitialized;
+    if (wasReady) {
+      await _stopLive();
+      try {
+        await c.pausePreview();
+      } catch (_) {}
+    }
+    A2RCamState? next;
     try {
       final x = await ImagePicker()
           .pickImage(source: ImageSource.camera); // الأصل من غير تصغير
-      if (x == null || !mounted) return;
-      if (_detailedCapture && !widget.receiptQuality) {
-        _rememberCaptureProfile(x.path, ImageQualityProfile.detailedCapture);
+      if (x != null && mounted) {
+        if (_detailedCapture && !widget.receiptQuality) {
+          _rememberCaptureProfile(x.path, ImageQualityProfile.detailedCapture);
+        }
+        next = await widget.onShot(x.path);
       }
-      _apply(await widget.onShot(x.path));
     } catch (e, st) {
       AppLog.e('cam.system', e, st);
       if (mounted) snack(context, 'تعذر فتح الكاميرا');
+    }
+    if (!mounted) return;
+    if (next?.close == true) {
+      _apply(next);
+      return;
+    }
+    if (wasReady && identical(c, _c)) {
+      try {
+        await c.resumePreview();
+      } catch (_) {}
+      unawaited(_startLive(c));
+    }
+    _apply(next);
+  }
+
+  /// تحويل سريع لماسح جوجل مع إيقاف مؤقت للمعاينة بدون فقد الصور المتصورة.
+  Future<void> _switchGoogle(bool full, bool remember) async {
+    final sw = widget.onSwitchGoogle;
+    if (sw == null) return;
+    final c = _c;
+    final wasReady = c != null && c.value.isInitialized;
+    if (wasReady) {
+      await _stopLive();
+      try {
+        await c.pausePreview();
+      } catch (_) {}
+    }
+    A2RCamState? next;
+    try {
+      next = await sw(full, remember);
+    } catch (e, st) {
+      AppLog.e('cam.switchGoogle', e, st);
+      if (mounted) snack(context, 'تعذر فتح ماسح جوجل');
+    }
+    if (!mounted) return;
+    if (next?.close == true) {
+      _apply(next);
+      return;
+    }
+    if (wasReady && identical(c, _c)) {
+      try {
+        await c.resumePreview();
+      } catch (_) {}
+      unawaited(_startLive(c));
+    }
+    _apply(next);
+  }
+
+  /// قائمة التبديل السريع بين كاميرا A2R وماسح جوجل وكاميرا النظام (من الشريط العلوي فقط).
+  Future<void> _openCamSwitcher() async {
+    if (_shooting || _switcherOpen) return;
+    _switcherOpen = true;
+    _stableHits = 0;
+    _stableRef = null;
+    try {
+      await _openCamSwitcherSheet();
+    } finally {
+      _switcherOpen = false;
+    }
+  }
+
+  Future<void> _openCamSwitcherSheet() async {
+    final isLite = appPerfMode.value == PerfMode.lite;
+    final hasGoogle = widget.onSwitchGoogle != null;
+    final googleBlocked = isLite || _scannerFailed;
+    final scope = widget.switchScopeLabel;
+    final canRemember = scope != null && widget.onRememberEngine != null;
+    var remember = false;
+
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: const Color(0xFF17171A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          top: false,
+          child: StatefulBuilder(
+            builder: (ctx, setSheet) {
+              Widget tile({
+                required IconData icon,
+                required String title,
+                required String badge,
+                required String desc,
+                required String value,
+                bool selected = false,
+                bool disabled = false,
+              }) {
+                return Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Material(
+                    color: selected
+                        ? kAccent.withValues(alpha: 0.14)
+                        : const Color(0xFF202024),
+                    borderRadius: BorderRadius.circular(14),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: disabled ? null : () => Navigator.pop(ctx, value),
+                      child: Opacity(
+                        opacity: disabled ? 0.48 : 1,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 11),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: selected
+                                  ? kAccent
+                                  : Colors.white.withValues(alpha: 0.09),
+                            ),
+                          ),
+                          child: Row(children: [
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? kAccent
+                                    : Colors.white.withValues(alpha: 0.09),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Icon(icon,
+                                  size: 20,
+                                  color: selected ? pal.onAccent : Colors.white),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      Text(title,
+                                          style: const TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.bold,
+                                              color: Colors.white)),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.10),
+                                          borderRadius:
+                                              BorderRadius.circular(99),
+                                        ),
+                                        child: Text(badge,
+                                            style: const TextStyle(
+                                                fontSize: 10.5,
+                                                color: Colors.white70)),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(desc,
+                                      style: const TextStyle(
+                                          fontSize: 11.5,
+                                          color: Colors.white60)),
+                                ],
+                              ),
+                            ),
+                            if (selected) ...[
+                              const SizedBox(width: 8),
+                              Icon(Icons.check_rounded,
+                                  color: kAccent, size: 20),
+                            ],
+                          ]),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }
+
+              return SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 38,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white24,
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(children: [
+                      const Expanded(
+                        child: Text('تحويل وضع التصوير',
+                            style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white)),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('إلغاء',
+                            style: TextStyle(color: Colors.white70)),
+                      ),
+                    ]),
+                    Text(
+                      widget.single
+                          ? 'اختر الكاميرا المناسبة للقطة دي.'
+                          : _count > 0
+                              ? 'بتنتقل فورًا من غير ما تفقد الـ $_count صور اللي صوّرتهم، وبعد التصوير بجوجل الكاميرا هتقفل وترجع لصورك.'
+                              : 'بتنتقل فورًا لوضع التصوير التاني.',
+                      style:
+                          const TextStyle(fontSize: 12, color: Colors.white60),
+                    ),
+                    tile(
+                      icon: Icons.photo_camera_rounded,
+                      title: 'كاميرا A2R',
+                      badge: 'الحالية',
+                      desc: 'أعلى دقة للأرقام الصغيرة • تصوير سريع متتالي • ميزان',
+                      value: 'a2r',
+                      selected: true,
+                    ),
+                    if (hasGoogle)
+                      tile(
+                        icon: Icons.document_scanner_rounded,
+                        title: 'ماسح جوجل',
+                        badge: isLite
+                            ? 'مقفول في Lite'
+                            : (_scannerFailed
+                                ? 'غير متاح حاليًا'
+                                : (widget.allowGoogleFull
+                                    ? 'قص تلقائي'
+                                    : 'قص بس (مناسب للـ OCR)')),
+                        desc: isLite
+                            ? 'غير متاح في الوضع الخفيف — استخدم كاميرا A2R أو النظام.'
+                            : (_scannerFailed
+                                ? 'ماسح جوجل مش متاح دلوقتي على الجهاز.'
+                                : 'قص تلقائي سريع بصورة خام بدون فلتر زيادة.'),
+                        value: 'google_base',
+                        disabled: googleBlocked,
+                      ),
+                    if (hasGoogle && widget.allowGoogleFull)
+                      tile(
+                        icon: Icons.auto_fix_high_rounded,
+                        title: 'جوجل + تنضيف',
+                        badge: isLite
+                            ? 'مقفول في Lite'
+                            : (_scannerFailed
+                                ? 'غير متاح حاليًا'
+                                : 'زي CamScanner'),
+                        desc: isLite
+                            ? 'غير متاح في الوضع الخفيف لحماية الرام.'
+                            : (_scannerFailed
+                                ? 'ماسح جوجل مش متاح دلوقتي على الجهاز.'
+                                : 'قص + تبييض وتنضيف جاهز من جوجل.'),
+                        value: 'google_full',
+                        disabled: googleBlocked,
+                      ),
+                    tile(
+                      icon: Icons.camera_alt_rounded,
+                      title: 'كاميرا النظام',
+                      badge: 'الأصلية',
+                      desc: 'تطبيق كاميرا الموبايل نفسه — بدقة كاملة وبدون قص تلقائي.',
+                      value: 'system',
+                    ),
+                    if (hasGoogle && !widget.allowGoogleFull)
+                      Container(
+                        margin: const EdgeInsets.only(top: 10),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.05),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.10)),
+                        ),
+                        child: const Text(
+                          '«جوجل + تنضيف» متشال عمدًا في الباتش علشان الصورة الخام أنضف للـ OCR.',
+                          style:
+                              TextStyle(fontSize: 11.5, color: Colors.white60),
+                        ),
+                      ),
+                    if (canRemember) ...[
+                      const SizedBox(height: 8),
+                      const Divider(color: Colors.white12, height: 1),
+                      CheckboxListTile(
+                        value: remember,
+                        onChanged: (v) => setSheet(() => remember = v ?? false),
+                        activeColor: kAccent,
+                        checkColor: pal.onAccent,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: Text(
+                          'خليه الاختيار الافتراضي في $scope',
+                          style: const TextStyle(
+                              fontSize: 12, color: Colors.white70),
+                        ),
+                        subtitle: const Text(
+                          'بيتحفظ بعد ما تصوّر بنجاح بس. كاميرا النظام للمرة دي ومش بتتحفظ كافتراضي.',
+                          style: TextStyle(
+                              fontSize: 11, color: Colors.white54),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+
+    if (picked == null || !mounted) return;
+    if (picked == 'a2r') {
+      if (remember) await widget.onRememberEngine?.call(0);
+      return;
+    }
+    if (picked == 'google_base') {
+      await _switchGoogle(false, remember);
+      return;
+    }
+    if (picked == 'google_full') {
+      await _switchGoogle(true, remember);
+      return;
+    }
+    if (picked == 'system') {
+      if (remember && mounted) {
+        snack(context, 'تم فتح كاميرا النظام للمرة دي');
+      }
+      await _systemCamera();
     }
   }
 
@@ -23219,6 +23589,29 @@ class _A2RCameraScreenState extends State<A2RCameraScreen> with WidgetsBindingOb
                   runSpacing: 6,
                   alignment: WrapAlignment.center,
                   children: [
+                    GestureDetector(
+                      onTap: _openCamSwitcher,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                              color: kAccent.withValues(alpha: 0.85)),
+                        ),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(Icons.swap_horiz_rounded,
+                              size: 15, color: kAccent),
+                          const SizedBox(width: 4),
+                          Text('تبديل الكاميرا',
+                              style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: kAccent)),
+                        ]),
+                      ),
+                    ),
                     if (!widget.receiptQuality)
                       _pill(Icons.high_quality_rounded,
                           _detailedCapture ? 'جودة أعلى ✓' : 'جودة أعلى (ممكن أبطأ)',
@@ -24359,6 +24752,15 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
           single: false,
           count: imgs.length,
           thumb: imgs.isEmpty ? null : imgs.last,
+          switchScopeLabel: 'الإيصالات',
+          onRememberEngine: (v) => Store.setScanEngineReceipts(v),
+          onSwitchGoogle: (full, remember) async {
+            final before = imgs.length;
+            await _addGoogle(full: full);
+            if (imgs.length <= before) return _camState(); // اتلغى/فشل
+            if (remember) await Store.setScanEngineReceipts(full ? 2 : 1);
+            return _camState(close: true);
+          },
           onShot: (p) async {
             _lastScanManual = true; // من غير قص: شاشة التعديل تحدد حدود الورقة تلقائياً
             final before = imgs.length;
@@ -27465,6 +27867,49 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
           autoOrient: true,
           count: pages.length,
           thumb: pages.isEmpty ? null : pages.last.path,
+          switchScopeLabel: 'السكانر',
+          onRememberEngine: (v) async {
+            source = v;
+            await (await SharedPreferences.getInstance())
+                .setInt('scanDocSource', v);
+          },
+          onSwitchGoogle: (full, remember) async {
+            final srcVal = full ? 2 : 1;
+            final before = pages.length;
+            final scanBefore =
+                (await SharedPreferences.getInstance()).getInt('scannerFailedAt');
+            if (!mounted) return null;
+            final got = await scanImages(
+              context,
+              replaceAt != null ? 1 : (doc!.isCard ? 1 : _room),
+              mode: full ? ScannerMode.full : ScannerMode.base,
+              camFallback: true,
+              profile: ImageQualityProfile.receipts,
+              retryFailed: true,
+            );
+            final manual = _lastScanManual;
+            final enhanced = _lastScanEnhanced && !manual;
+            if (!mounted) return null;
+            if (got.isEmpty) {
+              final scanAfter = (await SharedPreferences.getInstance())
+                  .getInt('scannerFailedAt');
+              if (scanAfter != null && scanAfter != scanBefore) {
+                await (await SharedPreferences.getInstance()).setInt(
+                    'scanDocGoogleFailAt',
+                    DateTime.now().millisecondsSinceEpoch);
+              }
+              return _camState();
+            }
+            await _addFiles(got,
+                manual: manual, enhanced: enhanced, replaceAt: replaceAt);
+            final ok = pages.length > before || replaceAt != null;
+            if (ok && remember) {
+              source = srcVal;
+              await (await SharedPreferences.getInstance())
+                  .setInt('scanDocSource', srcVal);
+            }
+            return _camState(close: ok);
+          },
           onShot: (p) async {
             final at = replaceAt == null ? null : replaceAt + added;
             final i = await _saveShot(p, replaceAt: at);
