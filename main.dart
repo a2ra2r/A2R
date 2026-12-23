@@ -16533,6 +16533,24 @@ class _BatchScreenState extends State<BatchScreen> {
   bool _keepSys = false; // B7: الموظف اختار يعيد ورقة الباتش بس ويسيب صورة السيستم
   final _sysReady = ValueNotifier<bool>(false);
   final _viewTc = TransformationController(); // تكبير عرض الصورة بس (مش بيأثر على الملف المبعوت)
+  Offset _viewTap = Offset.zero;
+
+  /// نقرتين على الباتش: تكبير ٢.٥ مرة حوالين مكان النقر، ونقرتين تاني يرجّع الحجم الطبيعي.
+  void _toggleViewZoom(Size size) {
+    const zoom = 2.5;
+    if (_viewTc.value.getMaxScaleOnAxis() > 1.05) {
+      _viewTc.value = Matrix4.identity();
+    } else {
+      final tx = (-_viewTap.dx * (zoom - 1))
+          .clamp(-size.width * (zoom - 1), 0.0)
+          .toDouble();
+      final ty = (-_viewTap.dy * (zoom - 1))
+          .clamp(-size.height * (zoom - 1), 0.0)
+          .toDouble();
+      _viewTc.value =
+          Matrix4(zoom, 0, 0, 0, 0, zoom, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1);
+    }
+  }
   BatchInfo? _binit;
 
   @override
@@ -17970,7 +17988,6 @@ class _BatchScreenState extends State<BatchScreen> {
               // اللوحة بتسكرول بس لو الصورة وصلت لأقل ارتفاع (110). تكبير العرض والتصدير مش متأثرين.
               const toolbarH = 46.0, minImg = 110.0, sizeRowH = 44.0;
               final total = cons.maxHeight;
-              final imgCap = (total * 0.48).clamp(110.0, 420.0).toDouble();
               final panelMax = math.max(96.0, total - toolbarH - minImg - sizeRowH);
               return Column(children: [
                 SizedBox(
@@ -18006,14 +18023,20 @@ class _BatchScreenState extends State<BatchScreen> {
                   child: LayoutBuilder(builder: (_, ic) => Align(
                     alignment: Alignment.topCenter,
                     child: SizedBox(
-                  height: math.min(ic.maxHeight, imgCap),
+                  height: ic.maxHeight,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
                     child: ClipRect(
-                      child: InteractiveViewer(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onDoubleTapDown: (d) => _viewTap = d.localPosition,
+                        onDoubleTap: () => _toggleViewZoom(
+                            Size(ic.maxWidth - 16, ic.maxHeight - 6)),
+                        child: InteractiveViewer(
                         transformationController: _viewTc,
                         minScale: 1,
                         maxScale: 6,
+                        boundaryMargin: const EdgeInsets.all(120),
                         child: AnimatedBuilder(
                           animation: _viewTc,
                           builder: (_, __) => TaggedImage(
@@ -18024,6 +18047,7 @@ class _BatchScreenState extends State<BatchScreen> {
                               showTag: !noTag,
                               zoom: _viewTc.value.getMaxScaleOnAxis(),
                               onChanged: noTag ? null : _set),
+                        ),
                         ),
                       ),
                     ),
@@ -26795,22 +26819,22 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
       onTap: busy ? null : onTap,
       borderRadius: BorderRadius.circular(14),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Container(
-            width: 58,
-            height: 58,
+            width: 50,
+            height: 50,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: cs.surfaceContainerHighest,
               border: Border.all(color: kAccent.withAlpha(70)),
             ),
-            child: Icon(ic, color: kAccent, size: 28),
+            child: Icon(ic, color: kAccent, size: 24),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 5),
           FittedBox(
               fit: BoxFit.scaleDown,
-              child: Text(t, maxLines: 1, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+              child: Text(t, maxLines: 1, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
         ]),
       ),
     );
@@ -26829,9 +26853,9 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
       child: Column(children: [
-        for (var r = 0; r < tiles.length; r += 3)
+        for (var r = 0; r < tiles.length; r += 4)
           Row(children: [
-            for (var i = r; i < r + 3; i++) Expanded(child: i < tiles.length ? tiles[i] : const SizedBox()),
+            for (var i = r; i < r + 4; i++) Expanded(child: i < tiles.length ? tiles[i] : const SizedBox()),
           ]),
       ]),
     );
@@ -26954,13 +26978,17 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
               ]),
         floatingActionButton: selecting
             ? null
-            : FloatingActionButton.large(
+            : FloatingActionButton(
                 tooltip: 'مستند جديد بالكاميرا',
-                shape: const CircleBorder(),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                  side: BorderSide(color: _a2rOnAcc(context).withAlpha(70)),
+                ),
+                elevation: 4,
                 backgroundColor: _a2rAcc(context),
                 foregroundColor: _a2rOnAcc(context),
                 onPressed: busy ? null : () => _new(),
-                child: const Icon(Icons.photo_camera_rounded, size: 40),
+                child: const Icon(Icons.photo_camera_rounded, size: 27),
               ),
         body: SafeArea(
           child: Column(children: [
@@ -27002,7 +27030,7 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
               child: list == null
                   ? const Center(child: CircularProgressIndicator())
                   : ListView(
-                      padding: const EdgeInsets.only(bottom: 120),
+                      padding: const EdgeInsets.only(bottom: 92),
                       children: [
                         if (!widget.showAll && !searching) _tools(),
                         if (!widget.showAll && !searching) const SizedBox(height: 4),
@@ -27035,7 +27063,7 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
                             ),
                             if (list.isEmpty)
                               Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 40),
+                                padding: const EdgeInsets.symmetric(vertical: 24),
                                 child: Center(
                                   child: Text(
                                       searching
