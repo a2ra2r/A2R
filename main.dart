@@ -16625,17 +16625,31 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         SizedBox(height: compact ? 8 : 12),
         Card(
           shape: kCardShape,
-          child: ListTile(
-            dense: compact,
-            visualDensity: compact ? VisualDensity.compact : null,
-            leading: Icon(Icons.document_scanner_rounded, color: kAccent),
-            title: const Text('سكانر', style: TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: const Text('مستند أو بطاقة وش وضهر، تصدير PDF أو صور'),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
             onTap: () async {
               // الضغطة بتفتح رئيسية السكانر (بحث + أدوات + «الأخيرة»). القديم بيفضل لحد ما تمسحه بإيدك.
               await _open(ScannerHome(session: widget.session));
               if (mounted) _reload();
             },
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: compact ? 8 : 12),
+              child: Column(children: [
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Icon(Icons.document_scanner_rounded, color: kAccent),
+                  const SizedBox(width: 8),
+                  const Text('سكانر',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                ]),
+                const SizedBox(height: 4),
+                const Text('مستند أو بطاقة وش وضهر، تصدير PDF أو صور',
+                    textAlign: TextAlign.center),
+                const SizedBox(height: 4),
+                Text('v$kVersion',
+                    textDirection: TextDirection.ltr,
+                    style: const TextStyle(fontSize: 11, color: Colors.grey)),
+              ]),
+            ),
           ),
         ),
         ];
@@ -16897,9 +16911,6 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           ),
         ],
         const SizedBox(height: 24),
-        Center(
-            child: Text('v$kVersion',
-                style: const TextStyle(fontSize: 11, color: Colors.grey))),
         ];
         // الجزء اللي فوق (لحد السكانر) ثابت و«ملفاتي» بس هي اللي بتتحرك (والجزء الثابت بيتضغط على الشاشات القصيرة).
         return Column(children: [
