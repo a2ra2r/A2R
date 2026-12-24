@@ -6358,26 +6358,83 @@ Future<Tag?> signatureStrip(double width) async {
 }
 
 /// بيضيف شريط التوقيع المدمج تحت صورة جاهزة (للمشاركة/السكانر).
+/// التركيب بالرسم المباشر (Canvas) مش بمسار BMP، ولو فشل بمقاس الصورة
+/// الكامل بيعيد المحاولة بمقاس أصغر — ومبيرجعش الصورة من غير توقيع
+/// بصمت أبداً: لو فشل خالص بيرمي خطأ واضح بدل مخرج ناقص.
 Future<Uint8List> addSignatureStrip(Uint8List bytes, {int q = 95}) async {
-  try {
-    final sz = await imageSize(bytes);
-    if (sz.w <= 0 || sz.h <= 0) return bytes;
-    final strip = await signatureStrip(sz.w.toDouble());
-    if (strip == null) return bytes;
-    final img = await decodeImage(bytes);
-    return await _composeEncode(img, strip,
-        ow: img.width,
-        oh: img.height + strip.h.ceil(),
-        ix: 0,
-        iy: 0,
-        tx: 0,
-        ty: img.height,
-        q: q,
-        label: 'sigStrip');
-  } catch (e, st) {
-    AppLog.e('addSignatureStrip', e, st);
-    return bytes;
+  Object? lastErr;
+  for (final cap in <int?>[null, 2400, 1600]) {
+    ui.Image? img;
+    ui.Image? stripImg;
+    ui.Image? out;
+    try {
+      img = await decodeImage(bytes, maxWidth: cap);
+      if (cap != null && img.width < cap) {
+        // الصورة أصلاً أصغر من الحد ده: المحاولة دي هي هي اللي فشلت قبلها
+        img.dispose();
+        img = null;
+        continue;
+      }
+      final strip = await signatureStrip(img.width.toDouble());
+      if (strip == null) throw Exception('تعذر رسم شريط التوقيع');
+      stripImg = await decodeImage(strip.png);
+      final ow = img.width, oh = img.height + stripImg.height;
+      final rec = ui.PictureRecorder();
+      final c = Canvas(rec, Rect.fromLTWH(0, 0, ow.toDouble(), oh.toDouble()));
+      c.drawRect(Rect.fromLTWH(0, 0, ow.toDouble(), oh.toDouble()),
+          Paint()..color = Colors.white);
+      c.drawImage(img, Offset.zero, Paint());
+      c.drawImage(stripImg, Offset(0, img.height.toDouble()), Paint());
+      out = await rec.endRecording().toImage(ow, oh);
+      final png = await out.toByteData(format: ui.ImageByteFormat.png);
+      if (png == null) throw Exception('تعذر حفظ الصورة بالتوقيع');
+      final jpg = await FlutterImageCompress.compressWithList(
+        png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+        minWidth: ow,
+        minHeight: oh,
+        quality: q,
+        format: CompressFormat.jpeg,
+      );
+      if (!_isJpegHeader(jpg)) throw Exception('الصورة بالتوقيع طلعت مشوّهة');
+      final nz = await imageSize(jpg);
+      if (nz.w != ow || nz.h != oh) {
+        throw Exception('أبعاد الصورة بالتوقيع اتغيرت');
+      }
+      // فحص الشريط نفسه: لازم يطلع أبيض (التوقيع صغير على الشمال بس)،
+      // مش منقّط/مشوّش زي ما حصل في السكانر
+      final chk = await decodeImage(jpg, maxWidth: 240);
+      try {
+        final bd = await chk.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (bd != null) {
+          final px = _bytesOf(bd);
+          final stripRows = math.max(1, (chk.height * stripImg.height / oh).round());
+          var sum = 0.0, cnt = 0;
+          for (var y = chk.height - stripRows; y < chk.height; y++) {
+            for (var x = chk.width ~/ 4; x < chk.width; x++) {
+              final j = (y * chk.width + x) * 4;
+              sum += (px[j] * 54 + px[j + 1] * 183 + px[j + 2] * 19) >> 8;
+              cnt++;
+            }
+          }
+          if (cnt > 0 && sum / cnt < 200) {
+            throw Exception('شريط التوقيع طلع مشوّش');
+          }
+        }
+      } finally {
+        chk.dispose();
+      }
+      AppLog.i('sigStrip canvas ${ow}x$oh cap=$cap');
+      return jpg;
+    } catch (e, st) {
+      lastErr = e;
+      AppLog.e('addSignatureStrip cap=$cap', e, st);
+    } finally {
+      img?.dispose();
+      stripImg?.dispose();
+      out?.dispose();
+    }
   }
+  throw Exception('تعذر إضافة التوقيع للصورة: $lastErr');
 }
 
 /// مكان وحجم الورقة. كل الأرقام نسب من عرض الصورة.
@@ -29624,32 +29681,40 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
         builder: (_, snap) {
           final a = snap.data;
           if (a == null) return const Center(child: CircularProgressIndicator());
+          // شريط التوقيع تحت الصفحة في المعاينة زي الناتج النهائي بالظبط
           var w = box.maxWidth, h = w / a;
-          if (h > box.maxHeight) {
-            h = box.maxHeight;
-            w = h * a;
+          if (h + w * kSigStripRatio > box.maxHeight) {
+            w = box.maxHeight / (1 / a + kSigStripRatio);
+            h = w / a;
           }
           return Center(
             child: SizedBox(
               width: w,
-              height: h,
-              child: Stack(clipBehavior: Clip.none, children: [
+              height: h + w * kSigStripRatio,
+              child: Column(children: [
+                SizedBox(
+                  width: w,
+                  height: h,
+                  child: Stack(clipBehavior: Clip.none, children: [
                 Positioned.fill(
                   child: Material(
                     elevation: 3,
                     child: Image.file(File(pg.path), fit: BoxFit.fill, cacheWidth: 1200, gaplessPlayback: true),
                   ),
                 ),
-                for (var mi = 0; mi < pg.marks.length; mi++)
-                  Positioned(
-                    left: pg.marks[mi].cx * w - pg.marks[mi].w * w / 2,
-                    top: pg.marks[mi].cy * h - pg.marks[mi].w * w / 4,
-                    width: pg.marks[mi].w * w,
-                    child: GestureDetector(
-                      onTap: () => _editMark(pg, mi),
-                      child: Image.file(File(pg.marks[mi].png), fit: BoxFit.contain),
-                    ),
-                  ),
+                    for (var mi = 0; mi < pg.marks.length; mi++)
+                      Positioned(
+                        left: pg.marks[mi].cx * w - pg.marks[mi].w * w / 2,
+                        top: pg.marks[mi].cy * h - pg.marks[mi].w * w / 4,
+                        width: pg.marks[mi].w * w,
+                        child: GestureDetector(
+                          onTap: () => _editMark(pg, mi),
+                          child: Image.file(File(pg.marks[mi].png), fit: BoxFit.contain),
+                        ),
+                      ),
+                  ]),
+                ),
+                SignatureStripPreview(width: w),
               ]),
             ),
           );
