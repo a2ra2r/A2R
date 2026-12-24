@@ -12468,17 +12468,25 @@ Widget _a2rBackdrop(BuildContext context, Widget child) {
 const kFieldBorder = OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(14)));
 const kCardShape = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(18)));
 
-Widget appLogo({double height = 36}) => Image.asset(
-      'assets/logo.png',
-      height: height,
-      fit: BoxFit.contain,
-      errorBuilder: (_, __, ___) => Text('A2R',
-          style: TextStyle(
-              color: Colors.white,
-              fontSize: height * 0.8,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 3)),
-    );
+/// اللوجو الأصلي أبيض: في الوضع الفاتح بيتلوّن بلون التمييز الغامق بتاع
+/// اللوحة عشان يبان على الخلفية الفاتحة، وفي الغامق بيفضل زي ما هو.
+Widget appLogo(BuildContext context, {double height = 36}) {
+  final dark = _a2rDark(context);
+  final tint = dark ? null : pal.lightAcc;
+  return Image.asset(
+    'assets/logo.png',
+    height: height,
+    fit: BoxFit.contain,
+    color: tint,
+    colorBlendMode: tint == null ? null : BlendMode.srcIn,
+    errorBuilder: (_, __, ___) => Text('A2R',
+        style: TextStyle(
+            color: dark ? Colors.white : pal.lightAcc,
+            fontSize: height * 0.8,
+            fontWeight: FontWeight.w900,
+            letterSpacing: 3)),
+  );
+}
 
 // =====================================================================
 //  التطبيق
@@ -12793,7 +12801,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(vertical: 24),
                     decoration: _a2rSurface(context, radius: 28, hero: true),
-                    child: appLogo(height: 120),
+                    child: appLogo(context, height: 120),
                   ),
                   const SizedBox(height: 32),
                   DropdownButtonFormField<String>(
@@ -16544,7 +16552,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           icon: const Icon(Icons.settings_rounded),
           onPressed: _showSettings,
         ),
-        title: appLogo(height: 40),
+        title: appLogo(context, height: 40),
         centerTitle: true,
         toolbarHeight: 68,
         actions: [
