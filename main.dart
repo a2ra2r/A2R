@@ -6265,7 +6265,7 @@ Tag? _sigStripCache;
 
 /// ارتفاع شريط التوقيع كنسبة من عرض الصورة (مقاس من التوقيع المدمج نفسه):
 /// المعاينة بتحجز مكانه بنفس النسبة قبل ما الشريط يترسم، فمفيش قفزة في الشكل.
-const double kSigStripRatio = 0.148;
+const double kSigStripRatio = 0.089;
 
 Future<Tag?>? _sigPreviewFuture;
 
@@ -6299,7 +6299,7 @@ class SignatureStripPreview extends StatelessWidget {
       );
 }
 
-/// شريط أبيض بعرض الصورة والتوقيع المدمج شماله بحوالي ٢١٪ من العرض
+/// شريط أبيض بعرض الصورة والتوقيع المدمج شماله بحوالي ١١٪ من العرض
 /// (صغير ومقروء). افتراضي دايماً في كل مخرج.
 Future<Tag?> signatureStrip(double width) async {
   try {
@@ -6328,7 +6328,7 @@ Future<Tag?> signatureStrip(double width) async {
       }
       if (x1 < x0 || y1 < y0) return null;
       final tw = (x1 - x0 + 1).toDouble(), th = (y1 - y0 + 1).toDouble();
-      final sigW = width * 0.21;
+      final sigW = width * 0.11;
       final sigH = sigW * th / tw;
       final pad = math.max(4.0, width * 0.012);
       final stripH = sigH + pad * 2;
@@ -6478,9 +6478,9 @@ Future<Tag> _renderTag(double w, Session s, {bool batch = false, String? pageLab
     pad = fs * (batch ? 0.6 : 0.3);
     gap = fs * (batch ? 0.25 : 0.12);
     ch = l1.height + l2.height + gap + pad * 2;
-    // التوقيع صغير مقروء: ارتفاعه حوالي نص ارتفاع الورقة لو في عدد تحته،
-    // وحوالي تلتينها في الباتش (مفيش عدد).
-    sigH = ch * (l3 == null ? 0.72 : 0.52);
+    // التوقيع صغير مقروء: ارتفاعه حوالي ربع ارتفاع الورقة لو في عدد تحته،
+    // وحوالي تلتها في الباتش (مفيش عدد).
+    sigH = ch * (l3 == null ? 0.36 : 0.27);
     sigW = sigImg == null ? 0.0 : sigH * sigImg.width / sigImg.height;
     cellW = math.max(sigW, l3?.width ?? 0) + pad * 2;
     final textW = math.max(l1.width, l2.width);
@@ -7068,62 +7068,120 @@ double sheetCellDarkRatio(Uint8List rgba, int w, int h, int col, int row) {
 
 
 // =====================================================================
-//  عدّ إيصالات صفحة الشيت: خانات الشبكة المشغولة (٥×٣ أو ٣×٥، الأقل)
-//  على نسخة مصغّرة ٤٨٠ بكسل ومتكاشة، فمفيش بطء في الواجهة.
+//  عدّ إيصالات صفحة الشيت عدّ حقيقي: كل إيصال مطبوع عليه علامات ثابتة
+//  (AMOUNT / Approved Transaction / TERMINAL ID / NATIONAL BANK)،
+//  فبنعدّ العلامات نفسها بقراءة النص، مش خانات شبكة مفترضة — الصفحة
+//  الناقصة (٣ إيصالات مثلاً) كانت بتتعد ١٥ لأن الصورة مقصوصة على قد
+//  الإيصالات فكل خانات الشبكة مليانة. النتيجة بتتخزن على الجهاز بمفتاح
+//  حجم الملف ووقت تعديله، فالعدّ بيحصل مرة واحدة لكل صورة ومبيبطأش
+//  الواجهة بعد كده. لو مفيش علامة اتقرت خالص منكتبش عدد على الفاضي.
 // =====================================================================
 
 final _receiptCountCache = <String, Future<int?>>{};
+Future<void> _receiptCountQueue = Future.value();
+
+/// علامة إيصال واحدة: نوعها ومكانها كنسبة من عرض الصورة وطولها.
+typedef ReceiptAnchor = ({int type, double x, double y});
+
+/// استخراج علامات الإيصالات من سطور النص المقروءة. [w]/[h] أبعاد الصورة
+/// اللي اتقرت منها السطور (عشان المكان يبقى نسبة تنفع للمقارنة بين قراءتين).
+List<ReceiptAnchor> receiptAnchorsOf(List<mlt.TextLine> lines, double w, double h) {
+  final out = <ReceiptAnchor>[];
+  if (w <= 0 || h <= 0) return out;
+  for (final l in lines) {
+    final t = l.text.toUpperCase().replaceAll(RegExp(r'[^A-Z]'), '');
+    final types = <int>[
+      if (t.contains('AMOUNT') || t.contains('AMOUN')) 0,
+      if (t.contains('APPROVED')) 1,
+      if (t.contains('TERMINAL')) 2,
+      if (t.contains('NATIONALBANK') || t.contains('BANKOFEGYPT')) 3,
+    ];
+    for (final type in types) {
+      out.add((type: type, x: l.boundingBox.center.dx / w, y: l.boundingBox.center.dy / h));
+    }
+  }
+  return out;
+}
+
+/// دمج علامات قراءتين وشيل المكرر (نفس النوع ونفس المكان تقريباً)،
+/// والعدد = أكبر عدد علامات من نوع واحد (كل إيصال عليه علامة واحدة من كل نوع،
+/// فالنوع اللي اتقرا أكتر هو الأقرب للحقيقي، ومفيش علامة بتتخترع).
+int? receiptCountFromAnchors(List<ReceiptAnchor> anchors) {
+  final kept = <ReceiptAnchor>[];
+  for (final a in anchors) {
+    final dup = kept.any((k) =>
+        k.type == a.type && (k.x - a.x).abs() < 0.05 && (k.y - a.y).abs() < 0.025);
+    if (!dup) kept.add(a);
+  }
+  var best = 0;
+  for (var type = 0; type < 4; type++) {
+    final n = kept.where((k) => k.type == type).length;
+    if (n > best) best = n;
+  }
+  return (best >= 1 && best <= 40) ? best : null;
+}
 
 Future<int?> receiptCountOf(String path) {
-  return _receiptCountCache.putIfAbsent(path, () async {
-    try {
-      final bytes = await File(path).readAsBytes();
-      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 480);
-      final fr = await codec.getNextFrame();
-      codec.dispose();
-      final img = fr.image;
-      try {
-        final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
-        if (bd == null) return null;
-        final px = _bytesOf(bd);
-        final w = img.width, h = img.height;
-        double cellRatio(int cols, int rows, int col, int row) {
-          final cx0 = (w * col / cols).round(), cx1 = (w * (col + 1) / cols).round();
-          final cy0 = (h * row / rows).round(), cy1 = (h * (row + 1) / rows).round();
-          final ix = math.max(1, ((cx1 - cx0) * 0.12).round());
-          final iy = math.max(1, ((cy1 - cy0) * 0.12).round());
-          var dark = 0, total = 0;
-          for (var y = cy0 + iy; y < cy1 - iy; y += 2) {
-            var o = (y * w + cx0 + ix) * 4;
-            for (var x = cx0 + ix; x < cx1 - ix; x += 2, o += 8) {
-              total++;
-              final m = math.min(px[o], math.min(px[o + 1], px[o + 2]));
-              if (m < 180) dark++;
-            }
-          }
-          return total == 0 ? 0 : dark / total;
-        }
-
-        int countGrid(int cols, int rows) {
-          var n = 0;
-          for (var r = 0; r < rows; r++) {
-            for (var c = 0; c < cols; c++) {
-              if (cellRatio(cols, rows, c, r) >= 0.01) n++;
-            }
-          }
-          return n;
-        }
-
-        final n = math.min(countGrid(5, 3), countGrid(3, 5));
-        return (n >= 1 && n <= 15) ? n : null;
-      } finally {
-        img.dispose();
-      }
-    } catch (e, st) {
-      AppLog.e('receiptCount', e, st);
-      return null;
-    }
+  return _receiptCountCache.putIfAbsent(path, () {
+    // العدّ بيتم بالدور (صفحة ورا صفحة) عشان قراءات النص متزحمش الجهاز.
+    final run = _receiptCountQueue.then((_) => _receiptCountNow(path));
+    _receiptCountQueue = run.then((_) {}, onError: (_) {});
+    return run;
   });
+}
+
+Future<int?> _receiptCountNow(String path) async {
+  try {
+    final f = File(path);
+    final st = await f.stat();
+    final stamp = '${st.size}:${st.modified.millisecondsSinceEpoch}';
+    final p = await SharedPreferences.getInstance();
+    final saved = p.getString('rcount:$path');
+    if (saved != null && saved.startsWith('$stamp:')) {
+      return int.tryParse(saved.substring(stamp.length + 1));
+    }
+    final sz = await imageSize(await f.readAsBytes());
+    if (sz.w <= 0 || sz.h <= 0) return null;
+    var anchors = receiptAnchorsOf(
+        await _ocrLinesOf(path).timeout(const Duration(seconds: 25)),
+        sz.w.toDouble(),
+        sz.h.toDouble());
+    var count = receiptCountFromAnchors(anchors);
+    // قراءة تانية من نسخة متنضفة من الظل لو العدد مش كامل الشيت،
+    // ودمج العلامات: اللي فات قراءة ممكن التانية تلقطه.
+    if (count == null || count < 15) {
+      String? tmp;
+      try {
+        tmp = await ocrBoostCopy(path, clean: true)
+            .timeout(const Duration(seconds: 25));
+        if (tmp != null) {
+          final tsz = await imageSize(await File(tmp).readAsBytes());
+          anchors = [
+            ...anchors,
+            ...receiptAnchorsOf(
+                await _ocrLinesOf(tmp).timeout(const Duration(seconds: 25)),
+                tsz.w.toDouble(),
+                tsz.h.toDouble()),
+          ];
+          count = receiptCountFromAnchors(anchors) ?? count;
+        }
+      } catch (e) {
+        AppLog.i('receiptCount boost failed: $e');
+      } finally {
+        if (tmp != null) {
+          try {
+            await File(tmp).delete();
+          } catch (_) {}
+        }
+      }
+    }
+    AppLog.i('receiptCount $count anchors=${anchors.length}');
+    if (count != null) await p.setString('rcount:$path', '$stamp:$count');
+    return count;
+  } catch (e, st) {
+    AppLog.e('receiptCount', e, st);
+    return null;
+  }
 }
 
 Future<({Uint8List rgba, int w, int h})> _sheetRgba(String path) async {
@@ -8057,6 +8115,7 @@ class Store {
       await p.remove('tagwas:$path');
       await p.remove('enh:$path');
       await p.remove('ocr:$path');
+      await p.remove('rcount:$path');
       await p.remove('quality:$path');
       await p.remove('pendingEdit:$path');
       final kept = p.getStringList('kept');
@@ -26472,7 +26531,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                   FutureBuilder<int?>(
                     future: receiptCountOf(path),
                     builder: (_, snap) => Text(
-                        'صفحة ${i + 1} من ${imgs.length}${snap.data == null ? '' : ' • حوالي ${snap.data} إيصال'}${selected ? ' • محددة' : ''}',
+                        'صفحة ${i + 1} من ${imgs.length}${snap.data == null ? '' : ' • ${snap.data} إيصال'}${selected ? ' • محددة' : ''}',
                         style: const TextStyle(fontWeight: FontWeight.bold)),
                   ),
                   Text(
