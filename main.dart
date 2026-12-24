@@ -10383,6 +10383,7 @@ Future<List<String>> _scanImagesImpl(BuildContext context, int limit,
   if (!await ensureCamera(context)) return [];
   if (!context.mounted) return [];
   final perf = await Store.perfMode();
+  if (!context.mounted) return [];
   if ((_scannerFailed && !retryFailed) || perf == PerfMode.lite) {
     return _manualPick(context, multi: limit > 1, profile: profile);
   }
@@ -11510,7 +11511,7 @@ class _BatchInfoSheetState extends State<_BatchInfoSheet> {
       } else if ((r?.missing ?? 0) > 0) {
         note = 'في ورقة باتش مش واضحة في الصورة، الإجمالي والعدد ممكن يكونوا ناقصين. راجعهم من الصورة';
       } else if ((r?.parts ?? 1) > 1) {
-        note = 'اتقرا ${r!.parts} أوراق باتش في الصورة واتجمعوا (${r!.detail}). راجع القيم قبل الإرسال';
+        note = 'اتقرا ${r!.parts} أوراق باتش في الصورة واتجمعوا (${r.detail}). راجع القيم قبل الإرسال';
       } else {
         note = 'اتقرا من الصورة، راجع القيم قبل الإرسال';
       }
@@ -11867,6 +11868,7 @@ Future<bool> sendBatchFile(BuildContext context, Session s, String img, {BatchIn
     }
     return false;
   }
+  if (!context.mounted) return false;
   // صورة السيستم الأول والباتش آخر صورة: واتساب بيحط الوصف تحت آخر صورة في الاختيار
   final ok = await shareFiles(context, [if (sysShare != null) sysShare, outShare],
       text: caption);
@@ -12535,11 +12537,6 @@ Future<void> main() async {
     } else if (sp.getBool('apply_safe') == true) {
       // نفك الوضع الآمن القديم عشان ميفضلش مقلل الجودة للأبد
       await sp.setBool('apply_safe', false);
-    }
-    if (sp.getBool('det_guard') == true) {
-      await sp.setBool('det_off', true);
-      await sp.setBool('det_guard', false);
-      AppLog.i('الكشف الأصلي قفل التطبيق المرة اللي فاتت، اتوقف واتحوّل للكشف البسيط');
     }
     gResLevel = (sp.getInt('resLevel') ?? 0).clamp(0, kResLevels.length);
     final t = sp.getInt('scannerFailedAt') ?? 0;
@@ -14292,9 +14289,8 @@ class AppUpdate {
     if (r == null) {
       // من غير نت: لو في تحديث نازل خلاص/بيتنزّل على الموبايل نعرضه (تثبيت/استكمال)
       final st = await _UpdDl.stored();
-      if (st != null &&
-          a2rIsNewer(st.tag, kVersion, unknownLocalIsOld: true) &&
-          context.mounted) {
+      if (!context.mounted) return;
+      if (st != null && a2rIsNewer(st.tag, kVersion, unknownLocalIsOld: true)) {
         final rel = AppRelease(
             tag: st.tag,
             apkUrl: st.url,
@@ -14312,6 +14308,7 @@ class AppUpdate {
     if (a2rVersionNumber(kVersion) != null) {
       await _UpdDl.pruneInstalled(kVersion, (a, b) => a2rIsNewer(a, b));
     }
+    if (!context.mounted) return;
     if (!a2rIsNewer(r.tag, kVersion, unknownLocalIsOld: true)) {
       snack(context, 'إنت على آخر نسخة v$kVersion');
       return;
@@ -14432,6 +14429,7 @@ class AppUpdate {
     _downloading = true;
     await _UpdDl.pruneOlderThan(r.tag, (a, b) => a2rIsNewer(a, b));
     final st = await _UpdDl.status(r.tag, url, r.size);
+    if (!context.mounted) return;
     File? apk = st.done && st.path != null ? File(st.path!) : null;
     var got = st.got;
     var total = st.total;
@@ -17179,7 +17177,7 @@ class _BatchInfoPanelState extends State<_BatchInfoPanel> {
       } else if ((r?.missing ?? 0) > 0) {
         note = 'في ورقة باتش مش واضحة في الصورة، الإجمالي والعدد ممكن يكونوا ناقصين. راجعهم من الصورة';
       } else if ((r?.parts ?? 1) > 1) {
-        note = 'اتقرا ${r!.parts} أوراق باتش في الصورة واتجمعوا (${r!.detail}). راجع القيم قبل الإرسال';
+        note = 'اتقرا ${r!.parts} أوراق باتش في الصورة واتجمعوا (${r.detail}). راجع القيم قبل الإرسال';
       } else {
         note = 'اتقرا من الصورة، راجع القيم قبل الإرسال';
       }
@@ -17637,16 +17635,6 @@ class _BatchScreenState extends State<BatchScreen> {
     }
   }
 
-  /// حفظ الباتش في الأرشيف بعد الإرسال (بدل المسح بعد ١٢ ساعة).
-  Future<void> _toggleKeep() async {
-    final path = img;
-    if (path == null) return;
-    final v = !kept;
-    setState(() => kept = v);
-    await Store.setKept(path, v);
-    if (mounted) snack(context, v ? 'هيتحفظ في الأرشيف لما تمسحه من "ملفاتي"' : 'اتشال من المحفوظات');
-  }
-
   Future<void> _init() async {
     // B2: صورة سيستم رجعت بعد ما أندرويد قفل التطبيق في الكاميرا: بتتحط صورة سيستم للباتش الحالي
     final lostSys = await takeLostPick('system');
@@ -17744,33 +17732,6 @@ class _BatchScreenState extends State<BatchScreen> {
         snack(context, 'تعذر فتح الصورة: ${errText(e)}');
         Navigator.pop(context);
       }
-    }
-  }
-
-  /// بيحفظ الصورة كباتش ويعرضها. بيرجّع true لو نجح.
-  Future<bool> _ingest(String src) async {
-    setState(() => busy = true);
-    try {
-      if (!await confirmImageNotDuplicate(
-          context, src, [?img, ...parts],
-          where: 'الباتش الحالي')) {
-        return false;
-      }
-      final path = await persistImage(
-          src, 'batch_${DateTime.now().microsecondsSinceEpoch}.jpg',
-          filter: ScanFilter.adaptive, applyNow: false,
-          profile: ImageQualityProfile.batch);
-      await Store.setBatchImg(path, fresh: true, keepSystem: _keepSys);
-      await _show(path);
-      unawaited(qualityWarning(path).then((warn) {
-        if (warn != null && mounted) snack(context, warn);
-      }));
-      return true;
-    } catch (e) {
-      if (mounted) snack(context, 'حصل خطأ: ${errText(e)}');
-      return false;
-    } finally {
-      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -18532,72 +18493,6 @@ class _BatchScreenState extends State<BatchScreen> {
     );
   }
 
-  /// شيت «الورقة»: إظهار/إخفاء + حجم + رجوع لأسفل الصورة. السحب والتكبير بإصبعين شغالين على الورقة نفسها.
-  Future<void> _paperSheet() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: StatefulBuilder(builder: (ctx, setSheet) {
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('الورقة', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: const Text('ورقة البيانات على الصورة دي'),
-                  subtitle: const Text('اقفلها لو الصورة مش محتاجة ورقة (الصورة الجاية بتبدأ بالورقة)',
-                      style: TextStyle(fontSize: 11)),
-                  value: !noTag,
-                  onChanged: busy
-                      ? null
-                      : (v) async {
-                          await _toggleTag(!v);
-                          setSheet(() {});
-                        },
-                ),
-                const Text('حجم الورقة: من 5% إلى 100% من عرض الصورة', style: TextStyle(fontSize: 12)),
-                Row(children: [
-                  const Icon(Icons.format_size_rounded),
-                  Expanded(
-                    child: Slider(
-                      value: pos!.s.clamp(kTagMinScale, 1.0).toDouble(),
-                      min: kTagMinScale,
-                      max: 1.0,
-                      onChanged: noTag
-                          ? null
-                          : (v) {
-                              _set(fitTagPos(pos!.copyWith(s: v), tag!, aspect!));
-                              setSheet(() {});
-                            },
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'أسفل الصورة بعرضها كله',
-                    icon: const Icon(Icons.restart_alt_rounded),
-                    onPressed: noTag
-                        ? null
-                        : () {
-                            _set(bottomTagPos(tag!, aspect!));
-                            setSheet(() {});
-                          },
-                  ),
-                ]),
-                const Text(
-                    'حرّك الورقة لمكان فاضي من الصورة وماتغطيش أي بيانات (خصوصًا العدد والإجمالي). '
-                    'تقدر تسحب الورقة نفسها وتكبّرها وتصغّرها بإصبعين.',
-                    style: TextStyle(fontSize: 11.5, color: Colors.orange)),
-              ]),
-            ),
-          );
-        }),
-      ),
-    );
-  }
-
   /// الصف اللي فوق «إرسال»: «ضيف باتش» (مليان، مختلف) + «السيستم ▾» + «اظبط الصورة».
   Widget _actionsRow(bool sysOk) {
     Widget lbl(IconData i, String t) => Column(mainAxisSize: MainAxisSize.min, children: [
@@ -19274,25 +19169,6 @@ List<Offset> _shapeQuad(List<Offset> q, double aspect, [int? mode]) {
   // A valid perspective quad is not made more accurate by its bounding box.
   // Only the explicit rectangle preference may expand it to background.
   return q;
-}
-
-Future<bool> _nativeDetectorAllowed() async {
-  try {
-    return !((await SharedPreferences.getInstance()).getBool('det_off') ?? false);
-  } catch (_) {
-    return true;
-  }
-}
-
-/// نسخة مصغّرة (حوالي 720px) من الصورة للكشف بس: الإحداثيات نسب فمفيش فرق، والذاكرة أقل بكتير.
-Future<File?> _smallCopy(String path) async {
-  final b = await FlutterImageCompress.compressWithFile(path,
-      minWidth: 720, minHeight: 720, quality: 80, format: CompressFormat.jpeg, keepExif: false);
-  if (b == null) return null;
-  final d = await getTemporaryDirectory();
-  final f = File('${d.path}/det_${DateTime.now().microsecondsSinceEpoch}.jpg');
-  await f.writeAsBytes(b, flush: true);
-  return f;
 }
 
 /// كشف تقريبي بسيط: الورقة أفتح وأقل تشبعاً بالألوان من الخلفية (خشب/مكتب).
@@ -25060,21 +24936,6 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   }
 
 
-  /// تعليم إيصال "احتفظ بيها": بعد الإرسال وعدّي ١٢ ساعة يروح للأرشيف بدل ما يتمسح.
-  Future<void> _toggleKeep(String path) async {
-    final v = !kept.contains(path);
-    await Store.setKept(path, v);
-    if (!mounted) return;
-    setState(() {
-      if (v) {
-        kept.add(path);
-      } else {
-        kept.remove(path);
-      }
-    });
-    snack(context, v ? 'هتتحفظ في الأرشيف لما تمسحها من "ملفاتي"' : 'اتشالت من المحفوظات');
-  }
-
   /// البحث في نص الإيصالات: بيقرأ OCR لأي إيصال متقريش (أول مرة بس) والنتايج بتظهر أول بأول.
   Future<void> _onSearchChanged() async {
     setState(() {});
@@ -26047,6 +25908,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     var skippedDup = 0;
     try {
       for (final p in r) {
+        if (!mounted) return;
         if (!await confirmImageNotDuplicate(context, p, imgs,
             where: 'ملف الإيصالات ده')) {
           skippedDup++;
@@ -28091,7 +27953,10 @@ class _ScanDocsScreenState extends State<ScanDocsScreen> {
                                   '${d.isCard ? 'بطاقة · ' : ''}${d.pages.length} صفحة${d.pdfs.isEmpty ? '' : ' · PDF'}\n${_date(d.updated)}'),
                               isThreeLine: true,
                               trailing: PopupMenuButton<String>(
-                                onSelected: (v) => v == 'r' ? _rename(d) : _delete(d),
+                                onSelected: (v) {
+                                  if (v == 'r') _rename(d);
+                                  if (v == 'd') _delete(d);
+                                },
                                 itemBuilder: (_) => const [
                                   PopupMenuItem(value: 'r', child: Text('تغيير الاسم')),
                                   PopupMenuItem(value: 'd', child: Text('مسح')),
@@ -28684,6 +28549,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     try {
       for (final g in got) {
         if (replaceAt == null && _room <= 0) break;
+        if (!mounted) return;
         if (!await confirmImageNotDuplicate(
             context,
             g,
@@ -29273,6 +29139,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
       raw = shot;
       _lastScanManual = true;
     } else {
+      if (!mounted) return null;
       final got = await scanImages(context, 1,
           mode: source == 2 ? ScannerMode.full : ScannerMode.base,
           camFallback: true,
