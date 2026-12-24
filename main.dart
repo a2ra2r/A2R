@@ -6508,47 +6508,44 @@ Future<bool> _tagLooksOk(Uint8List png) async {
 }
 
 /// بترسم الورقة وتتأكد إنها سليمة، ولو طلعت مشوّهة بتعيد الرسم (لحد 3 مرات).
-Future<Tag> receiptTag(double w, Session s, {bool batch = false, String? pageLabel}) async {
+Future<Tag> receiptTag(double w, Session s, {bool batch = false}) async {
   late Tag t;
   for (var i = 0; i < 3; i++) {
-    t = await _renderTag(w, s, batch: batch, pageLabel: pageLabel);
+    t = await _renderTag(w, s, batch: batch);
     if (await _tagLooksOk(t.png)) return t;
     AppLog.i('tag garbled, retry ${i + 1}');
   }
   return t;
 }
 
-Future<Tag> _renderTag(double w, Session s, {bool batch = false, String? pageLabel}) async {
+Future<Tag> _renderTag(double w, Session s, {bool batch = false}) async {
   var fs = w * kTagFont * (batch ? 1.0 : kReceiptTagScale);
   final unitLine = s.building == null ? s.unit.name : '${s.unit.name} - ${s.building}';
   final baseL2 = batch ? _isoLtr(s.date) : '${_isoLtr('TID: ${s.unit.tid}')}  |  ${_isoLtr(s.date)}';
-  // الجنب اليمين من الورقة (مكان العلامة): التوقيع فوق، وتحتة عدد الإيصالات
-  // ورقم الصفحة في ملف الإيصالات. البيانات في باقي العرض على الشمال.
+  // الورقة زي ما كانت قبل التوقيع بالظبط: الاسم فوق بعرض الورقة كله،
+  // ومفيش مربع محجوز ولا خط فاصل. التوقيع صغير ومقروء تحت على اليمين
+  // في الجزء الفاضي جنب سطر التاريخ، وفي الباتش أصغر شوية كمان.
   final sigImg = await outSignatureImage();
   late TextPainter l1, l2;
-  TextPainter? l3;
-  late double pad, gap, ch, cw, cellW, sigW, sigH;
+  late double pad, gap, ch, cw, sigW, sigH;
   for (var i = 0; i < 6; i++) {
     l1 = _tp('${s.name}  |  $unitLine', fs, TextDirection.rtl);
     l2 = _tp(baseL2, fs, TextDirection.rtl);
-    l3 = pageLabel == null ? null : _tp(_isoLtr(pageLabel), fs * 0.82, TextDirection.rtl);
     pad = fs * (batch ? 0.6 : 0.3);
     gap = fs * (batch ? 0.25 : 0.12);
     ch = l1.height + l2.height + gap + pad * 2;
-    // التوقيع صغير مقروء: ارتفاعه حوالي ربع ارتفاع الورقة لو في عدد تحته،
-    // وحوالي تلتها في الباتش (مفيش عدد).
-    sigH = ch * (l3 == null ? 0.36 : 0.27);
+    sigH = ch * (batch ? 0.34 : 0.40);
     sigW = sigImg == null ? 0.0 : sigH * sigImg.width / sigImg.height;
-    cellW = math.max(sigW, l3?.width ?? 0) + pad * 2;
     final textW = math.max(l1.width, l2.width);
-    cw = batch ? textW + pad * 2 + cellW : w * 0.96;
-    // تصغير الخط عند الحاجة بس، وبحد أدنى عشان الورقة تفضل مقروءة
-    if (batch && cw > w * 0.96 && fs > w * 0.032) {
-      fs = math.max(w * 0.032, fs * (w * 0.96) / cw);
-      continue;
-    }
-    if (!batch && textW + pad * 2 > cw - cellW && fs > w * 0.032) {
-      fs = math.max(w * 0.032, fs * (cw - cellW) / (textW + pad * 2));
+    cw = batch ? textW + pad * 2 : w * 0.96;
+    // تصغير الخط عند الحاجة بس، وبحد أدنى عشان الورقة تفضل مقروءة:
+    // الاسم لازم يفضل بعرض الورقة، وسطر التاريخ يسيب مكان التوقيع على اليمين.
+    final l2Room = cw - sigW - pad * 3;
+    if ((textW + pad * 2 > cw || l2.width > l2Room) && fs > w * 0.032) {
+      var k = 1.0;
+      if (textW + pad * 2 > cw) k = math.min(k, cw / (textW + pad * 2));
+      if (l2.width > l2Room && l2Room > 0) k = math.min(k, l2Room / l2.width);
+      fs = math.max(w * 0.032, fs * k);
       continue;
     }
     break;
@@ -6566,22 +6563,17 @@ Future<Tag> _renderTag(double w, Session s, {bool batch = false, String? pageLab
         ..style = PaintingStyle.stroke
         ..strokeWidth = sw
         ..color = Colors.black);
-  final dataW = cw - cellW; // البيانات شمال، والتوقيع والعدد يمين
-  l1.paint(c, Offset((dataW - l1.width) / 2, pad));
-  l2.paint(c, Offset((dataW - l2.width) / 2, pad + l1.height + gap));
-  final cellX = cw - cellW;
-  c.drawLine(Offset(cellX, ch * 0.14), Offset(cellX, ch * 0.86),
-      Paint()..color = Colors.black..strokeWidth = math.max(1.0, sw * 0.6));
-  final sigTop = l3 == null ? (ch - sigH) / 2 : pad * 0.7;
+  l1.paint(c, Offset((cw - l1.width) / 2, pad));
+  // سطر التاريخ في مكانه الأصلي في النص، ويتزاح شمال بس لو هيخبط في التوقيع
+  final l2MaxX = cw - pad - sigW - pad * 0.5 - l2.width;
+  l2.paint(c, Offset(math.max(pad, math.min((cw - l2.width) / 2, l2MaxX)),
+      pad + l1.height + gap));
   if (sigImg != null) {
     c.drawImageRect(
         sigImg,
         Rect.fromLTWH(0, 0, sigImg.width.toDouble(), sigImg.height.toDouble()),
-        Rect.fromLTWH(cellX + (cellW - sigW) / 2, sigTop, sigW, sigH),
+        Rect.fromLTWH(cw - pad - sigW, ch - pad * 0.6 - sigH, sigW, sigH),
         Paint()..filterQuality = FilterQuality.high);
-  }
-  if (l3 != null) {
-    l3.paint(c, Offset(cellX + (cellW - l3.width) / 2, ch - pad * 0.7 - l3.height));
   }
   final img = await rec.endRecording().toImage(cw.ceil(), ch.ceil());
   final bd = await img.toByteData(format: ui.ImageByteFormat.png);
@@ -7123,123 +7115,6 @@ double sheetCellDarkRatio(Uint8List rgba, int w, int h, int col, int row) {
   return null;
 }
 
-
-// =====================================================================
-//  عدّ إيصالات صفحة الشيت عدّ حقيقي: كل إيصال مطبوع عليه علامات ثابتة
-//  (AMOUNT / Approved Transaction / TERMINAL ID / NATIONAL BANK)،
-//  فبنعدّ العلامات نفسها بقراءة النص، مش خانات شبكة مفترضة — الصفحة
-//  الناقصة (٣ إيصالات مثلاً) كانت بتتعد ١٥ لأن الصورة مقصوصة على قد
-//  الإيصالات فكل خانات الشبكة مليانة. النتيجة بتتخزن على الجهاز بمفتاح
-//  حجم الملف ووقت تعديله، فالعدّ بيحصل مرة واحدة لكل صورة ومبيبطأش
-//  الواجهة بعد كده. لو مفيش علامة اتقرت خالص منكتبش عدد على الفاضي.
-// =====================================================================
-
-final _receiptCountCache = <String, Future<int?>>{};
-Future<void> _receiptCountQueue = Future.value();
-
-/// علامة إيصال واحدة: نوعها ومكانها كنسبة من عرض الصورة وطولها.
-typedef ReceiptAnchor = ({int type, double x, double y});
-
-/// استخراج علامات الإيصالات من سطور النص المقروءة. [w]/[h] أبعاد الصورة
-/// اللي اتقرت منها السطور (عشان المكان يبقى نسبة تنفع للمقارنة بين قراءتين).
-List<ReceiptAnchor> receiptAnchorsOf(List<mlt.TextLine> lines, double w, double h) {
-  final out = <ReceiptAnchor>[];
-  if (w <= 0 || h <= 0) return out;
-  for (final l in lines) {
-    final t = l.text.toUpperCase().replaceAll(RegExp(r'[^A-Z]'), '');
-    final types = <int>[
-      if (t.contains('AMOUNT') || t.contains('AMOUN')) 0,
-      if (t.contains('APPROVED')) 1,
-      if (t.contains('TERMINAL')) 2,
-      if (t.contains('NATIONALBANK') || t.contains('BANKOFEGYPT')) 3,
-    ];
-    for (final type in types) {
-      out.add((type: type, x: l.boundingBox.center.dx / w, y: l.boundingBox.center.dy / h));
-    }
-  }
-  return out;
-}
-
-/// دمج علامات قراءتين وشيل المكرر (نفس النوع ونفس المكان تقريباً)،
-/// والعدد = أكبر عدد علامات من نوع واحد (كل إيصال عليه علامة واحدة من كل نوع،
-/// فالنوع اللي اتقرا أكتر هو الأقرب للحقيقي، ومفيش علامة بتتخترع).
-int? receiptCountFromAnchors(List<ReceiptAnchor> anchors) {
-  final kept = <ReceiptAnchor>[];
-  for (final a in anchors) {
-    final dup = kept.any((k) =>
-        k.type == a.type && (k.x - a.x).abs() < 0.05 && (k.y - a.y).abs() < 0.025);
-    if (!dup) kept.add(a);
-  }
-  var best = 0;
-  for (var type = 0; type < 4; type++) {
-    final n = kept.where((k) => k.type == type).length;
-    if (n > best) best = n;
-  }
-  return (best >= 1 && best <= 40) ? best : null;
-}
-
-Future<int?> receiptCountOf(String path) {
-  return _receiptCountCache.putIfAbsent(path, () {
-    // العدّ بيتم بالدور (صفحة ورا صفحة) عشان قراءات النص متزحمش الجهاز.
-    final run = _receiptCountQueue.then((_) => _receiptCountNow(path));
-    _receiptCountQueue = run.then((_) {}, onError: (_) {});
-    return run;
-  });
-}
-
-Future<int?> _receiptCountNow(String path) async {
-  try {
-    final f = File(path);
-    final st = await f.stat();
-    final stamp = '${st.size}:${st.modified.millisecondsSinceEpoch}';
-    final p = await SharedPreferences.getInstance();
-    final saved = p.getString('rcount:$path');
-    if (saved != null && saved.startsWith('$stamp:')) {
-      return int.tryParse(saved.substring(stamp.length + 1));
-    }
-    final sz = await imageSize(await f.readAsBytes());
-    if (sz.w <= 0 || sz.h <= 0) return null;
-    var anchors = receiptAnchorsOf(
-        await _ocrLinesOf(path).timeout(const Duration(seconds: 25)),
-        sz.w.toDouble(),
-        sz.h.toDouble());
-    var count = receiptCountFromAnchors(anchors);
-    // قراءة تانية من نسخة متنضفة من الظل لو العدد مش كامل الشيت،
-    // ودمج العلامات: اللي فات قراءة ممكن التانية تلقطه.
-    if (count == null || count < 15) {
-      String? tmp;
-      try {
-        tmp = await ocrBoostCopy(path, clean: true)
-            .timeout(const Duration(seconds: 25));
-        if (tmp != null) {
-          final tsz = await imageSize(await File(tmp).readAsBytes());
-          anchors = [
-            ...anchors,
-            ...receiptAnchorsOf(
-                await _ocrLinesOf(tmp).timeout(const Duration(seconds: 25)),
-                tsz.w.toDouble(),
-                tsz.h.toDouble()),
-          ];
-          count = receiptCountFromAnchors(anchors) ?? count;
-        }
-      } catch (e) {
-        AppLog.i('receiptCount boost failed: $e');
-      } finally {
-        if (tmp != null) {
-          try {
-            await File(tmp).delete();
-          } catch (_) {}
-        }
-      }
-    }
-    AppLog.i('receiptCount $count anchors=${anchors.length}');
-    if (count != null) await p.setString('rcount:$path', '$stamp:$count');
-    return count;
-  } catch (e, st) {
-    AppLog.e('receiptCount', e, st);
-    return null;
-  }
-}
 
 Future<({Uint8List rgba, int w, int h})> _sheetRgba(String path) async {
   final img = await decodeImageCapped(await File(path).readAsBytes());
@@ -7869,22 +7744,17 @@ Future<String> sysShareCopy(String path, Session s) async {
   }
 }
 
-Future<Uint8List> composeReceiptImage(String path, Session s, {String? pageLabel}) async {
+Future<Uint8List> composeReceiptImage(String path, Session s) async {
   final src = await File(path).readAsBytes();
   if (await Store.tagHidden(path)) return addSignatureStrip(src);
   final sz = await imageSize(src);
   final maxSide = getMaxSide(await Store.perfMode(), profile: ImageQualityProfile.receipts);
   final img = await decodeImage(src, maxWidth: sz.w > maxSide ? maxSide : null);
   final iw = img.width, ih = img.height;
-  final cnt = await receiptCountOf(path);
-  final label = [
-    if (pageLabel != null && pageLabel.isNotEmpty) pageLabel,
-    if (cnt != null) '$cnt إيصال',
-  ].join(' • ');
-  final tag = await receiptTag(iw.toDouble(), s, pageLabel: label.isEmpty ? null : label);
+  final tag = await receiptTag(iw.toDouble(), s);
   final pad = iw * kBandPad;
   final band = (tag.h + pad * 2).ceil();
-  final oh = ih + band; // التوقيع والعدد جوه الورقة على اليمين
+  final oh = ih + band; // التوقيع جوه الورقة تحت على اليمين في الجزء الفاضي
   final q = await Store.jpegQuality(profile: ImageQualityProfile.receipts);
   final jpg = await _composeEncode(img, tag,
       ow: iw,
@@ -7965,15 +7835,13 @@ Future<File> buildReceiptsPdf(Session s, List<String> receipts,
       pw.MemoryImage? pTagImg;
       var tw = 0.0, th = 0.0, bandH = 0.0;
       if (!hide) {
-        final cnt = await receiptCountOf(receipts[i]);
-        pTag = await receiptTag(1000, s,
-            pageLabel: '${i + 1} / ${receipts.length}${cnt == null ? '' : ' • $cnt إيصال'}');
+        pTag = await receiptTag(1000, s);
         pTagImg = pw.MemoryImage(pTag.png);
         tw = pageW * pTag.w / 1000;
         th = pageW * pTag.h / 1000;
         bandH = th + pad * 2;
       }
-      // الورقة فيها التوقيع والعدد على اليمين؛ الشريط تحت بس لو الورقة مخفية
+      // التوقيع جوه الورقة تحت على اليمين؛ الشريط تحت بس لو الورقة مخفية
       final sig = hide ? await signatureStrip(1000) : null;
       final sigH = sig == null ? 0.0 : pageW * sig.h / 1000;
       final pageH = (hide ? 0.0 : bandH) + imgH + sigH + 1;
@@ -12328,10 +12196,6 @@ class ReceiptPreview extends StatefulWidget {
   /// لو متحدد: الورقة بنسبة من عرض الصورة (زي ما بتتركب في الباتش) وملزوقة في الصورة،
   /// والـ tag بيكون نسخة مرجعية بتتكبّر وتتصغّر فوراً من غير إعادة رسم.
   final double? bandScale;
-  /// ملف الإيصالات: الورقة بتترسم للصفحة دي بعدد إيصالاتها (يمين الورقة
-  /// تحت التوقيع) زي الناتج النهائي بالظبط. من غيرهم الورقة الجاهزة زي ما هي.
-  final Session? session;
-  final String? pageLabel; // رقم الصفحة زي «1 / 4»، والعدد بيتحسب ويتضاف
   const ReceiptPreview(
       {super.key,
       required this.path,
@@ -12339,53 +12203,20 @@ class ReceiptPreview extends StatefulWidget {
       this.cacheWidth = kMaxSide,
       this.showTag = true,
       this.bottom = false,
-      this.bandScale,
-      this.session,
-      this.pageLabel});
+      this.bandScale});
   @override
   State<ReceiptPreview> createState() => _ReceiptPreviewState();
 }
 
 class _ReceiptPreviewState extends State<ReceiptPreview> {
-  Future<Tag>? _pageTag;
-
-  Future<Tag> _loadPageTag() async {
-    final cnt = await receiptCountOf(widget.path);
-    final label = [
-      if (widget.pageLabel != null && widget.pageLabel!.isNotEmpty) widget.pageLabel!,
-      if (cnt != null) '$cnt إيصال',
-    ].join(' • ');
-    return receiptTag(1000, widget.session!, pageLabel: label.isEmpty ? null : label);
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.session != null) _pageTag = _loadPageTag();
-  }
-
-  @override
-  void didUpdateWidget(ReceiptPreview old) {
-    super.didUpdateWidget(old);
-    if (old.path != widget.path ||
-        old.session != widget.session ||
-        old.pageLabel != widget.pageLabel) {
-      _pageTag = widget.session == null ? null : _loadPageTag();
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final path = widget.path;
     final cacheWidth = widget.cacheWidth;
     final showTag = widget.showTag;
     final bottom = widget.bottom;
-    return FutureBuilder<Tag>(
-      future: _pageTag,
-      initialData: widget.tag,
-      builder: (_, snap) {
-        final tag = snap.data ?? widget.tag;
-        return LayoutBuilder(builder: (ctx, cons) {
+    final tag = widget.tag;
+    return LayoutBuilder(builder: (ctx, cons) {
           final k = widget.bandScale;
           final full = cons.maxWidth;
           // عرض الصورة نفسها: لو الورقة أعرض من الصورة (k > 1) الصورة بتتوسّط بهوامش بيضا
@@ -12394,7 +12225,7 @@ class _ReceiptPreviewState extends State<ReceiptPreview> {
               const SizedBox(height: 120, child: Center(child: Text('تعذر عرض الصورة')));
           final pic = Image.file(File(path),
               width: cw, fit: BoxFit.fitWidth, cacheWidth: cacheWidth, errorBuilder: errW);
-          // التوقيع جوه الورقة على اليمين؛ شريط التوقيع تحت بس لو الورقة مخفية
+          // التوقيع جوه الورقة تحت على اليمين؛ شريط التوقيع تحت بس لو الورقة مخفية
           if (k == null) {
             final band = Container(
               width: cw,
@@ -12433,9 +12264,7 @@ class _ReceiptPreviewState extends State<ReceiptPreview> {
             if (bottom && showTag) band,
             if (!showTag) SignatureStripPreview(width: full),
           ]);
-        });
-      },
-    );
+    });
   }
 }
 
@@ -22796,8 +22625,7 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
     try {
       final dir = await getTemporaryDirectory();
       for (var i = 0; i < n; i++) {
-        final bytes = await composeReceiptImage(widget.imgs[i], widget.session,
-            pageLabel: '${i + 1} / $n');
+        final bytes = await composeReceiptImage(widget.imgs[i], widget.session);
         final f = File('${dir.path}/${widget.session.pdfName}_${i + 1}.jpg');
         await f.writeAsBytes(bytes, flush: true);
         files.add(f.path);
@@ -22847,17 +22675,12 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
                           ReceiptPreview(
                               path: p,
                               tag: tag!,
-                              showTag: !noTags.contains(p),
-                              session: widget.session,
-                              pageLabel:
-                                  '${widget.imgs.indexOf(p) + 1} / ${widget.imgs.length}')
+                              showTag: !noTags.contains(p),)
                       ],
                       child: ReceiptPreview(
                           path: path,
                           tag: tag!,
-                          showTag: show,
-                          session: widget.session,
-                          pageLabel: '${i + 1} / ${widget.imgs.length}')))),
+                          showTag: show,)))),
           child: Container(
             decoration: BoxDecoration(
               color: Colors.white,
@@ -22868,9 +22691,7 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
                 path: path,
                 tag: tag!,
                 cacheWidth: 900,
-                showTag: show,
-                session: widget.session,
-                pageLabel: '${i + 1} / ${widget.imgs.length}'),
+                showTag: show,),
           ),
         ),
       ]),
@@ -25919,8 +25740,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             '${(await getTemporaryDirectory()).path}/share_${DateTime.now().microsecondsSinceEpoch}');
         await dir.create(recursive: true);
         for (var i = 0; i < n; i++) {
-          final bytes = await composeReceiptImage(targets[i], widget.session,
-              pageLabel: '${i + 1} / $n');
+          final bytes = await composeReceiptImage(targets[i], widget.session);
           final f = File('${dir.path}/${widget.session.pdfName}_${i + 1}.jpg');
           await f.writeAsBytes(bytes, flush: true);
           files.add(f.path);
@@ -26517,9 +26337,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                   return ReceiptPreview(
                       path: p,
                       tag: tag!,
-                      showTag: !noTags.contains(p),
-                      session: widget.session,
-                      pageLabel: '${idx + 1} / ${imgs.length}');
+                      showTag: !noTags.contains(p),);
                 },
                 bottomBarBuilder: (ctx, idx, refresh) {
                   final p = imgs[idx.clamp(0, imgs.length - 1)];
@@ -26529,9 +26347,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                 child: ReceiptPreview(
                     path: imgs[i],
                     tag: tag!,
-                    showTag: !noTags.contains(imgs[i]),
-                    session: widget.session,
-                    pageLabel: '${i + 1} / ${imgs.length}'))));
+                    showTag: !noTags.contains(imgs[i]),))));
   }
 
   Widget _item(int i) => _card(imgs[i], i, false);
@@ -26577,21 +26393,16 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                             path: path,
                             tag: tag!,
                             cacheWidth: 300,
-                            showTag: !noTags.contains(path),
-                            session: widget.session,
-                            pageLabel: '${i + 1} / ${imgs.length}')),
+                            showTag: !noTags.contains(path),)),
                   ),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  FutureBuilder<int?>(
-                    future: receiptCountOf(path),
-                    builder: (_, snap) => Text(
-                        'صفحة ${i + 1} من ${imgs.length}${snap.data == null ? '' : ' • ${snap.data} إيصال'}${selected ? ' • محددة' : ''}',
-                        style: const TextStyle(fontWeight: FontWeight.bold)),
-                  ),
+                  Text(
+                      'صفحة ${i + 1} من ${imgs.length}${selected ? ' • محددة' : ''}',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
                   Text(
                       selected && _shareSel.length > 1
                           ? 'محددة للمشاركة (${_shareSel.length} صورة)'
