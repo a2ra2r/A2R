@@ -5812,6 +5812,128 @@ class Tag {
   Tag(this.png, this.w, this.h);
 }
 
+// =====================================================================
+//  توقيع المخرجات: صورة توقيع على الجهاز نفسه (مش في الكود)، بتتحط
+//  صغيرة مقروءة في شريط أبيض تحت خالص على الشمال في كل مخرج،
+//  بعيد عن البيانات ومش مغطية أي حاجة. من غير توقيع مختار: مفيش شريط.
+// =====================================================================
+
+Future<String?> outSignaturePath() async {
+  try {
+    final p = (await SharedPreferences.getInstance()).getString('outSigPath');
+    if (p != null && p.isNotEmpty && await File(p).exists()) return p;
+  } catch (_) {}
+  return null;
+}
+
+/// اختيار/مسح توقيع المخرجات. الصورة بتتنسخ جوه بيانات التطبيق على الجهاز.
+Future<void> setOutSignature(String? src) async {
+  final prefs = await SharedPreferences.getInstance();
+  final old = prefs.getString('outSigPath');
+  if (src == null) {
+    await prefs.remove('outSigPath');
+    if (old != null) {
+      try { await File(old).delete(); } catch (_) {}
+    }
+  } else {
+    final d = await Store.dir();
+    final dst = '${d.path}/out_signature_${DateTime.now().microsecondsSinceEpoch}.png';
+    await File(src).copy(dst);
+    await prefs.setString('outSigPath', dst);
+    if (old != null && old != dst) {
+      try { await File(old).delete(); } catch (_) {}
+    }
+  }
+  _sigStripKey = '';
+  _sigStripCache = null;
+}
+
+String _sigStripKey = '';
+Tag? _sigStripCache;
+
+/// شريط أبيض بعرض الصورة والتوقيع شماله بحوالي ٢١٪ من العرض (صغير ومقروء).
+/// null لو مفيش توقيع مختار على الجهاز ده.
+Future<Tag?> signatureStrip(double width) async {
+  try {
+    final path = await outSignaturePath();
+    if (path == null || width <= 0) return null;
+    final st = await File(path).stat();
+    final key = '$path|${st.size}|${st.modified.millisecondsSinceEpoch}|${width.round()}';
+    if (key == _sigStripKey) return _sigStripCache;
+    final img = await decodeImage(await File(path).readAsBytes(), maxWidth: 900);
+    try {
+      final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bd == null) return null;
+      final px = _bytesOf(bd);
+      final iw = img.width, ih = img.height;
+      // قص الفراغ الأبيض/الشفاف حوالين التوقيع نفسه
+      var x0 = iw, y0 = ih, x1 = -1, y1 = -1;
+      for (var y = 0; y < ih; y += 2) {
+        for (var x = 0; x < iw; x += 2) {
+          final j = (y * iw + x) * 4;
+          if (px[j + 3] < 10) continue;
+          final lum = (px[j] * 54 + px[j + 1] * 183 + px[j + 2] * 19) >> 8;
+          if (lum > 245) continue;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+      if (x1 < x0 || y1 < y0) return null;
+      final tw = (x1 - x0 + 1).toDouble(), th = (y1 - y0 + 1).toDouble();
+      final sigW = width * 0.21;
+      final sigH = sigW * th / tw;
+      final pad = math.max(4.0, width * 0.012);
+      final stripH = sigH + pad * 2;
+      final rec = ui.PictureRecorder();
+      final c = Canvas(rec, Rect.fromLTWH(0, 0, width, stripH));
+      c.drawRect(Rect.fromLTWH(0, 0, width, stripH), Paint()..color = Colors.white);
+      c.drawImageRect(
+          img,
+          Rect.fromLTWH(x0.toDouble(), y0.toDouble(), tw, th),
+          Rect.fromLTWH(pad, pad, sigW, sigH),
+          Paint()..filterQuality = FilterQuality.high);
+      final out = await rec.endRecording().toImage(width.ceil(), stripH.ceil());
+      final png = await out.toByteData(format: ui.ImageByteFormat.png);
+      out.dispose();
+      if (png == null) return null;
+      final tag = Tag(_bytesOf(png), width, stripH);
+      _sigStripKey = key;
+      _sigStripCache = tag;
+      return tag;
+    } finally {
+      img.dispose();
+    }
+  } catch (e, st) {
+    AppLog.e('signatureStrip', e, st);
+    return null;
+  }
+}
+
+/// بيضيف شريط التوقيع تحت صورة جاهزة (للمشاركة/السكانر). من غير توقيع: الصورة زي ما هي.
+Future<Uint8List> addSignatureStrip(Uint8List bytes, {int q = 95}) async {
+  try {
+    final sz = await imageSize(bytes);
+    if (sz.w <= 0 || sz.h <= 0) return bytes;
+    final strip = await signatureStrip(sz.w.toDouble());
+    if (strip == null) return bytes;
+    final img = await decodeImage(bytes);
+    return await _composeEncode(img, strip,
+        ow: img.width,
+        oh: img.height + strip.h.ceil(),
+        ix: 0,
+        iy: 0,
+        tx: 0,
+        ty: img.height,
+        q: q,
+        label: 'sigStrip');
+  } catch (e, st) {
+    AppLog.e('addSignatureStrip', e, st);
+    return bytes;
+  }
+}
+
 /// مكان وحجم الورقة. كل الأرقام نسب من عرض الصورة.
 class TagPos {
   final double cx, cy, s;
@@ -5900,7 +6022,10 @@ Future<Tag> _renderTag(double w, Session s, {bool batch = false, String? pageLab
   final baseL2 = batch ? _isoLtr(s.date) : '${_isoLtr('TID: ${s.unit.tid}')}  |  ${_isoLtr(s.date)}';
   final l2 = _tp(baseL2, fs, TextDirection.rtl);
   // رقم الصفحة بترتيبها: سطر لوحده بخط متوسط (أكبر من سطور البيانات) جوه ورقة البيانات
-  final l3 = pageLabel == null ? null : _tp(_isoLtr(pageLabel), fs * 1.5, TextDirection.ltr);
+  final l3 = pageLabel == null
+      ? null
+      : _tp(_isoLtr(pageLabel), pageLabel.contains('إيصال') ? fs * 0.95 : fs * 1.5,
+          TextDirection.rtl);
   final pad = fs * (batch ? 0.6 : 0.3);
   final gap = fs * (batch ? 0.25 : 0.12);
   final textW = math.max(l1.width, l2.width);
@@ -5954,6 +6079,7 @@ Uint8List _composeJob(Map<String, dynamic> a) {
   final ix = a['ix'] as int, iy = a['iy'] as int;
   final tx = a['tx'] as int, ty = a['ty'] as int;
   final out = Uint8List(ow * oh * 4)..fillRange(0, ow * oh * 4, 255);
+  final tag2 = a['tag2'] as Uint8List?;
   final sx0 = math.max(0, -ix), sx1 = math.min(iw, ow - ix);
   if (sx1 > sx0) {
     for (var y = 0; y < ih; y++) {
@@ -5984,6 +6110,33 @@ Uint8List _composeJob(Map<String, dynamic> a) {
         }
       }
       out[di + 3] = 255;
+    }
+  }
+  if (tag2 != null) {
+    final tw2 = a['tw2'] as int, th2 = a['th2'] as int;
+    final tx2 = a['tx2'] as int, ty2 = a['ty2'] as int;
+    for (var y = 0; y < th2; y++) {
+      final dy = y + ty2;
+      if (dy < 0 || dy >= oh) continue;
+      for (var x = 0; x < tw2; x++) {
+        final dx = x + tx2;
+        if (dx < 0 || dx >= ow) continue;
+        final si = (y * tw2 + x) * 4, di = (dy * ow + dx) * 4;
+        final al = tag2[si + 3];
+        if (al == 0) continue;
+        if (al == 255) {
+          out[di] = tag2[si];
+          out[di + 1] = tag2[si + 1];
+          out[di + 2] = tag2[si + 2];
+        } else {
+          final k = 1 - al / 255;
+          for (var c = 0; c < 3; c++) {
+            final v = tag2[si + c] + out[di + c] * k;
+            out[di + c] = v > 255 ? 255 : v.round();
+          }
+        }
+        out[di + 3] = 255;
+      }
     }
   }
   return out;
@@ -6052,6 +6205,32 @@ Map<String, dynamic> _composeBmpJob(Map<String, dynamic> a) {
       row.setRange((ix + sx0) * 4, (ix + sx1) * 4, img, (sy * iw + sx0) * 4);
     }
     final ty0 = y - ty;
+    final tag2 = a['tag2'] as Uint8List?;
+    if (tag2 != null) {
+      final tw2 = a['tw2'] as int, th2 = a['th2'] as int;
+      final tx2 = a['tx2'] as int, ty2 = a['ty2'] as int;
+      final ey0 = y - ty2;
+      if (ey0 >= 0 && ey0 < th2) {
+        for (var x = 0; x < tw2; x++) {
+          final dx = x + tx2;
+          if (dx < 0 || dx >= ow) continue;
+          final si = (ey0 * tw2 + x) * 4, di = dx * 4;
+          final al = tag2[si + 3];
+          if (al == 0) continue;
+          if (al == 255) {
+            row[di] = tag2[si];
+            row[di + 1] = tag2[si + 1];
+            row[di + 2] = tag2[si + 2];
+          } else {
+            final k = 1 - al / 255;
+            for (var c = 0; c < 3; c++) {
+              final v = tag2[si + c] + row[di + c] * k;
+              row[di + c] = v > 255 ? 255 : v.round();
+            }
+          }
+        }
+      }
+    }
     if (ty0 >= 0 && ty0 < th) {
       for (var x = 0; x < tw; x++) {
         final dx = x + tx;
@@ -6094,7 +6273,7 @@ Map<String, dynamic> _composeBmpJob(Map<String, dynamic> a) {
 /// ولو فشل ضغطه بيرجع للمسار القديم (PNG) بنفس الأبعاد. لو الناتج مشوّه بنفشل بدل ما نصغّر أو نبعت صورة بايظة.
 Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     {required int ow, required int oh, required int ix, required int iy, required int tx, required int ty,
-    required int q, required String label}) async {
+    required int q, required String label, Tag? extra, int ex = 0, int ey = 0}) async {
   final iw = img.width, ih = img.height;
   final tImg = await decodeImage(tag.png);
   final tw = tImg.width, th = tImg.height;
@@ -6103,6 +6282,17 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
   img.dispose();
   tImg.dispose();
   if (imgBd == null || tagBd == null) throw Exception('تعذر قراءة الصورة');
+  // طبقة تانية اختيارية (شريط التوقيع تحت خالص) بتتركّب في نفس العملية
+  Uint8List? extraPx;
+  var ew = 0, eh = 0;
+  if (extra != null) {
+    final eImg = await decodeImage(extra.png);
+    ew = eImg.width;
+    eh = eImg.height;
+    final eBd = await eImg.toByteData(format: ui.ImageByteFormat.rawRgba);
+    eImg.dispose();
+    if (eBd != null) extraPx = eBd.buffer.asUint8List(eBd.offsetInBytes, eBd.lengthInBytes);
+  }
   final args = <String, dynamic>{
     'img': imgBd.buffer.asUint8List(imgBd.offsetInBytes, imgBd.lengthInBytes),
     'iw': iw,
@@ -6116,6 +6306,11 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     'iy': iy,
     'tx': tx,
     'ty': ty,
+    if (extraPx != null) 'tag2': extraPx,
+    'tw2': ew,
+    'th2': eh,
+    'tx2': ex,
+    'ty2': ey,
   };
   try {
     final r = await compute(_composeBmpJob, args);
@@ -6159,7 +6354,9 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
 /// layout 2: الورقة فوق الصورة في المكان اللي الموظف اختاره.
 Future<Uint8List> composeBatch(String path, Session s) async {
   final src = await File(path).readAsBytes();
-  if (await Store.tagHidden(path)) return src; // من غير ورقة جديدة (أو صفحة ملف زي ما هي)
+  if (await Store.tagHidden(path)) {
+    return addSignatureStrip(src); // من غير ورقة جديدة، والتوقيع في شريطه تحت
+  }
   final layout = await Store.batchLayout();
   final sz = await imageSize(src);
   final profile = await Store.qualityProfile(path);
@@ -6190,8 +6387,20 @@ Future<Uint8List> composeBatch(String path, Session s) async {
     oh = ih + band.ceil();
   }
   final q = await Store.jpegQuality(profile: profile);
+  final sig = await signatureStrip(ow.toDouble());
+  final sigH = sig == null ? 0 : sig.h.ceil();
   return _composeEncode(img, tag,
-      ow: ow, oh: oh, ix: imgX, iy: imgY, tx: tagAt.dx.round(), ty: tagAt.dy.round(), q: q, label: 'batchImg');
+      ow: ow,
+      oh: oh + sigH,
+      ix: imgX,
+      iy: imgY,
+      tx: tagAt.dx.round(),
+      ty: tagAt.dy.round(),
+      q: q,
+      label: 'batchImg',
+      extra: sig,
+      ex: 0,
+      ey: oh);
 }
 
 /// صورة الإيصال النهائية للمشاركة: نفس صفحة الـ PDF (شريط أبيض فيه الورقة فوق الإيصال).
@@ -6388,6 +6597,66 @@ double sheetCellDarkRatio(Uint8List rgba, int w, int h, int col, int row) {
     }
   }
   return null;
+}
+
+
+// =====================================================================
+//  عدّ إيصالات صفحة الشيت: خانات الشبكة المشغولة (٥×٣ أو ٣×٥، الأقل)
+//  على نسخة مصغّرة ٤٨٠ بكسل ومتكاشة، فمفيش بطء في الواجهة.
+// =====================================================================
+
+final _receiptCountCache = <String, Future<int?>>{};
+
+Future<int?> receiptCountOf(String path) {
+  return _receiptCountCache.putIfAbsent(path, () async {
+    try {
+      final bytes = await File(path).readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 480);
+      final fr = await codec.getNextFrame();
+      codec.dispose();
+      final img = fr.image;
+      try {
+        final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (bd == null) return null;
+        final px = _bytesOf(bd);
+        final w = img.width, h = img.height;
+        double cellRatio(int cols, int rows, int col, int row) {
+          final cx0 = (w * col / cols).round(), cx1 = (w * (col + 1) / cols).round();
+          final cy0 = (h * row / rows).round(), cy1 = (h * (row + 1) / rows).round();
+          final ix = math.max(1, ((cx1 - cx0) * 0.12).round());
+          final iy = math.max(1, ((cy1 - cy0) * 0.12).round());
+          var dark = 0, total = 0;
+          for (var y = cy0 + iy; y < cy1 - iy; y += 2) {
+            var o = (y * w + cx0 + ix) * 4;
+            for (var x = cx0 + ix; x < cx1 - ix; x += 2, o += 8) {
+              total++;
+              final m = math.min(px[o], math.min(px[o + 1], px[o + 2]));
+              if (m < 180) dark++;
+            }
+          }
+          return total == 0 ? 0 : dark / total;
+        }
+
+        int countGrid(int cols, int rows) {
+          var n = 0;
+          for (var r = 0; r < rows; r++) {
+            for (var c = 0; c < cols; c++) {
+              if (cellRatio(cols, rows, c, r) >= 0.01) n++;
+            }
+          }
+          return n;
+        }
+
+        final n = math.min(countGrid(5, 3), countGrid(3, 5));
+        return (n >= 1 && n <= 15) ? n : null;
+      } finally {
+        img.dispose();
+      }
+    } catch (e, st) {
+      AppLog.e('receiptCount', e, st);
+      return null;
+    }
+  });
 }
 
 Future<({Uint8List rgba, int w, int h})> _sheetRgba(String path) async {
@@ -6994,8 +7263,20 @@ Future<String> sysShareCopy(String path, Session s) async {
     final stripPng = await stripImg.toByteData(format: ui.ImageByteFormat.png);
     stripImg.dispose();
     if (stripPng == null) throw Exception('تعذر تجهيز صورة السيستم بالجودة الكاملة');
+    final sig = await signatureStrip(w.toDouble());
+    final sigH = sig == null ? 0 : sig.h.ceil();
     final jpg = await _composeEncode(src, Tag(_bytesOf(stripPng), w.toDouble(), band.toDouble()),
-        ow: w, oh: oh, ix: 0, iy: 0, tx: 0, ty: h, q: 100, label: 'sysCopy');
+        ow: w,
+        oh: oh + sigH,
+        ix: 0,
+        iy: 0,
+        tx: 0,
+        ty: h,
+        q: 100,
+        label: 'sysCopy',
+        extra: sig,
+        ex: 0,
+        ey: oh);
     final f = File('$dir/wa_sys_${DateTime.now().microsecondsSinceEpoch}_${_waSeq++}.jpg');
     await f.writeAsBytes(jpg, flush: true);
     AppLog.i('sysCopy ${sz.w}x${sz.h} -> ${w}x$oh strip="$text" ${jpg.length ~/ 1024}KB');
@@ -7008,18 +7289,35 @@ Future<String> sysShareCopy(String path, Session s) async {
 
 Future<Uint8List> composeReceiptImage(String path, Session s, {String? pageLabel}) async {
   final src = await File(path).readAsBytes();
-  if (await Store.tagHidden(path)) return src;
+  if (await Store.tagHidden(path)) return addSignatureStrip(src);
   final sz = await imageSize(src);
   final maxSide = getMaxSide(await Store.perfMode(), profile: ImageQualityProfile.receipts);
   final img = await decodeImage(src, maxWidth: sz.w > maxSide ? maxSide : null);
   final iw = img.width, ih = img.height;
-  final tag = await receiptTag(iw.toDouble(), s, pageLabel: pageLabel);
+  final cnt = await receiptCountOf(path);
+  final label = [
+    if (pageLabel != null && pageLabel.isNotEmpty) pageLabel,
+    if (cnt != null) '$cnt إيصال',
+  ].join(' • ');
+  final tag = await receiptTag(iw.toDouble(), s, pageLabel: label.isEmpty ? null : label);
   final pad = iw * kBandPad;
   final band = (tag.h + pad * 2).ceil();
-  final oh = ih + band;
+  final sig = await signatureStrip(iw.toDouble());
+  final sigH = sig == null ? 0 : sig.h.ceil();
+  final oh = ih + band + sigH;
   final q = await Store.jpegQuality(profile: ImageQualityProfile.receipts);
   final jpg = await _composeEncode(img, tag,
-      ow: iw, oh: oh, ix: 0, iy: band, tx: ((iw - tag.w) / 2).round(), ty: pad.round(), q: q, label: 'receiptImg');
+      ow: iw,
+      oh: oh,
+      ix: 0,
+      iy: band,
+      tx: ((iw - tag.w) / 2).round(),
+      ty: pad.round(),
+      q: q,
+      label: 'receiptImg',
+      extra: sig,
+      ex: 0,
+      ey: band + ih);
   await logImageQuality('share-photo', jpg, profile: ImageQualityProfile.receipts);
   return jpg;
 }
@@ -7090,13 +7388,17 @@ Future<File> buildReceiptsPdf(Session s, List<String> receipts,
       pw.MemoryImage? pTagImg;
       var tw = 0.0, th = 0.0, bandH = 0.0;
       if (!hide) {
-        pTag = await receiptTag(1000, s, pageLabel: '${i + 1} / ${receipts.length}');
+        final cnt = await receiptCountOf(receipts[i]);
+        pTag = await receiptTag(1000, s,
+            pageLabel: '${i + 1} / ${receipts.length}${cnt == null ? '' : ' • $cnt إيصال'}');
         pTagImg = pw.MemoryImage(pTag.png);
         tw = pageW * pTag.w / 1000;
         th = pageW * pTag.h / 1000;
         bandH = th + pad * 2;
       }
-      final pageH = (hide ? 0.0 : bandH) + imgH + 1;
+      final sig = await signatureStrip(1000);
+      final sigH = sig == null ? 0.0 : pageW * sig.h / 1000;
+      final pageH = (hide ? 0.0 : bandH) + imgH + sigH + 1;
       final image = pw.MemoryImage(bytes);
       doc.addPage(pw.Page(
         pageFormat: PdfPageFormat(pageW, pageH),
@@ -7110,6 +7412,8 @@ Future<File> buildReceiptsPdf(Session s, List<String> receipts,
               child: pw.Image(pTagImg, width: tw, height: th),
             ),
           pw.Image(image, width: pageW, height: imgH),
+          if (sig != null)
+            pw.Image(pw.MemoryImage(sig.png), width: pageW, height: sigH),
         ]),
       ));
       await Future.delayed(Duration.zero); // نسيب الواجهة تتنفس على التليفونات الضعيفة
@@ -9045,9 +9349,9 @@ bool fileSearchMatch(String name, List<DateTime> dates, String query, DateTime? 
 // أو اتقصت) بتتقارن بصمتها البصرية: شبكة سطوع ١٢×١٢ للصورة كلها،
 // وشبكة تانية لمحتوى الورقة بس بعد قص الفراغ اللي حواليه وتطبيع الإضاءة.
 const kDupGrid = 12; // شبكة الصورة كلها
-const kDupContentGrid = 16; // شبكة محتوى الورقة (أدق، عشان إيصالات شبه بعض متتلخبطش)
-const kDupWholeDistance = 0.14; // نفس الصورة/فلتر مختلف
-const kDupContentDistance = 0.26; // نفس المحتوى متصور تاني
+const kDupContentGrid = 32; // شبكة محتوى الورقة (أدق، عشان إيصالات شبه بعض متتلخبطش)
+const kDupWholeDistance = 0.12; // نفس الصورة/فلتر مختلف
+const kDupContentDistance = 0.24; // نفس المحتوى متصور تاني
 
 /// بصمة النسخة طبق الأصل (نفس البايتات بالظبط).
 String dupExactHash(Uint8List b) {
@@ -9066,7 +9370,7 @@ String dupExactHash(Uint8List b) {
 /// بيرجّع الشبكة ونسبة الطول للعرض بتاعة المنطقة اللي اتاخدت منها.
 /// شبكة فاضية = صورة سادة مفيهاش محتوى يتقارن (النسخة طبق الأصل بس).
 ({List<double> grid, double aspect}) dupGridFromRgba(Uint8List px, int w, int h,
-    {bool trimContent = false, int gridN = kDupGrid}) {
+    {bool trimContent = false, int gridN = kDupGrid, bool smoothGrid = true}) {
   if (w <= 0 || h <= 0 || px.length < w * h * 4) {
     return (grid: const <double>[], aspect: 0);
   }
@@ -9077,7 +9381,7 @@ String dupExactHash(Uint8List b) {
   }
   // تنعيم خفيف: نفس الورقة متصورة تاني بتتحرك سنة، والخطوط الرفيعة
   // من غير تنعيم بتقفز بين خلايا الشبكة وتبوّظ المقارنة.
-  final blurR = (w ~/ 40).clamp(1, 5);
+  final blurR = trimContent ? 1 : (w ~/ 40).clamp(1, 5);
   for (var pass = 0; pass < 2; pass++) {
     // أفقي وبعدين رأسي (نفس النتيجة وأسرع بكتير من مربع كامل)
     var src = List<double>.of(lum);
@@ -9175,8 +9479,13 @@ String dupExactHash(Uint8List b) {
       g[gy * gridN + gx] = c == 0 ? 0 : s / c;
     }
   }
-  // تنعيم الشبكة نفسها مع جيرانها (إزاحة صغيرة في التصوير متغيّرش النتيجة)
+  // تنعيم الشبكة نفسها مع جيرانها (إزاحة صغيرة في التصوير متغيّرش النتيجة).
+  // شبكة المحتوى من غير تنعيم: شيتات الإيصالات شبه بعض في التخطيط،
+  // والتنعيم كان بيخلي صفحات مختلفة تتقارن كأنها نفس الصفحة (تنبيه غلط).
   final raw = List<double>.of(g);
+  if (!smoothGrid) {
+    // من غير تنعيم: الشبكة زي ما هي
+  } else
   for (var gy = 0; gy < gridN; gy++) {
     for (var gx = 0; gx < gridN; gx++) {
       var s2 = raw[gy * gridN + gx] * 4, c2 = 4;
@@ -9278,7 +9587,7 @@ Future<_DupFp?> _dupFingerprint(String path) async {
     try {
       final codec = await ui.instantiateImageCodecWithSize(buf,
           getTargetSize: (w, h) {
-        final scale = math.min(160 / w, math.min(480 / h, 1.0));
+        final scale = math.min(320 / w, math.min(960 / h, 1.0));
         return ui.TargetImageSize(width: math.max(1, (w * scale).round()));
       });
       final frame = await codec.getNextFrame();
@@ -9290,8 +9599,8 @@ Future<_DupFp?> _dupFingerprint(String path) async {
       if (bd != null) {
         final px = _bytesOf(bd);
         final whole = dupGridFromRgba(px, iw, ih);
-        final content =
-            dupGridFromRgba(px, iw, ih, trimContent: true, gridN: kDupContentGrid);
+        final content = dupGridFromRgba(px, iw, ih,
+            trimContent: true, gridN: kDupContentGrid, smoothGrid: false);
         fp = _DupFp(st.size, null, whole.aspect, whole.grid, content.aspect, content.grid);
       }
     } catch (e, st2) {
@@ -12083,6 +12392,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String scannerDiagnostic = 'لم يُجرّب ماسح جوجل بعد';
   AppPalette palSel = AppPalette.gold;
   bool loaded = false;
+  String? sigPath;
 
   static const _perfOpts = <(PerfMode, String, String)>[
     (PerfMode.lite, 'اقتصادي (Lite)', 'دقة أقل وبدون كشف حي، للتليفونات القديمة'),
@@ -12111,6 +12421,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final th = await Store.themeSetting();
     final pl = await Store.paletteSetting();
     final cr = await Store.autoCropSetting();
+    final sp = await outSignaturePath();
     var sl = false;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -12130,6 +12441,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       palSel = AppPalette.values[pl];
       crop = cr;
       slow = sl;
+      sigPath = sp;
       loaded = true;
     });
   }
@@ -12390,6 +12702,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                   ),
+                _sec('توقيع المخرجات',
+                    sub: 'بيتحط صغير مقروء تحت خالص على الشمال في كل مخرج (باتش/إيصالات/سكانر/سيستم)، بعيد عن البيانات. التوقيع بيتحفظ على الجهاز ده بس'),
+                Card(
+                  shape: kCardShape,
+                  clipBehavior: Clip.antiAlias,
+                  child: ListTile(
+                    leading: sigPath == null
+                        ? const Icon(Icons.draw_rounded)
+                        : ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              color: Colors.white,
+                              width: 64,
+                              height: 40,
+                              child: Image.file(File(sigPath!), fit: BoxFit.contain),
+                            ),
+                          ),
+                    title: Text(sigPath == null ? 'اختار صورة التوقيع' : 'التوقيع متظبط على الجهاز ده'),
+                    subtitle: Text(sigPath == null
+                        ? 'من غير توقيع مختار المخرجات زي ما هي من غير شريط'
+                        : 'اضغط لتغييره، أو امسحه من الزرار اللي جنبه'),
+                    trailing: sigPath == null
+                        ? const Icon(Icons.add_photo_alternate_rounded)
+                        : IconButton(
+                            tooltip: 'مسح التوقيع',
+                            icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+                            onPressed: () async {
+                              await setOutSignature(null);
+                              if (mounted) setState(() => sigPath = null);
+                            },
+                          ),
+                    onTap: () async {
+                      final x = await ImagePicker().pickImage(source: ImageSource.gallery);
+                      if (x == null) return;
+                      await setOutSignature(x.path);
+                      final p = await outSignaturePath();
+                      if (mounted) {
+                        setState(() => sigPath = p);
+                        snack(context, 'اتحفظ التوقيع على الجهاز ده وهيظهر في كل المخرجات');
+                      }
+                    },
+                  ),
+                ),
                 _sec('نمط الاستخدام', sub: 'للمعاينة والصور العادية. الإيصالات تحتفظ بجودتها المحمية'),
                 _presetCard(
                   icon: _weakIcon(),
@@ -25614,8 +25969,12 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
               const SizedBox(width: 12),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('صفحة ${i + 1} من ${imgs.length}${selected ? ' • محددة' : ''}',
-                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  FutureBuilder<int?>(
+                    future: receiptCountOf(path),
+                    builder: (_, snap) => Text(
+                        'صفحة ${i + 1} من ${imgs.length}${snap.data == null ? '' : ' • حوالي ${snap.data} إيصال'}${selected ? ' • محددة' : ''}',
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                  ),
                   Text(
                       selected && _shareSel.length > 1
                           ? 'محددة للمشاركة (${_shareSel.length} صورة)'
@@ -29383,6 +29742,11 @@ Future<File> buildScanPdf(ScanDoc d,
 
   const margin = 18.0;
   final total = d.pages.length;
+  final sigStrip = await signatureStrip(1000);
+  pw.Widget sigWidget(double pageW) => sigStrip == null
+      ? pw.SizedBox()
+      : pw.Image(pw.MemoryImage(sigStrip.png),
+          width: pageW, height: pageW * sigStrip.h / 1000);
   if (d.isCard && total == 2) {
     final faces = <(pw.ImageProvider, double, double, List<(pw.ImageProvider, ScanMark)>)>[];
     for (final pg in d.pages) {
@@ -29422,6 +29786,8 @@ Future<File> buildScanPdf(ScanDoc d,
           pw.Center(child: face(0)),
           pw.SizedBox(height: gap),
           pw.Center(child: face(1)),
+          pw.Spacer(),
+          sigWidget(fmt.width - 2 * _mm(15)),
         ],
       ),
     ));
@@ -29438,7 +29804,10 @@ Future<File> buildScanPdf(ScanDoc d,
       doc.addPage(pw.Page(
         pageFormat: fmt,
         margin: const pw.EdgeInsets.all(margin),
-        build: (_) => pw.Center(child: _pdfMarked(img, fit.w, fit.h, ms)),
+        build: (_) => pw.Column(children: [
+          pw.Expanded(child: pw.Center(child: _pdfMarked(img, fit.w, fit.h, ms))),
+          sigWidget(fmt.width - 2 * margin),
+        ]),
       ));
       onProgress?.call(++n, total);
     }
@@ -29458,13 +29827,17 @@ Future<List<String>> buildScanJpgs(ScanDoc d, {bool balanced = true}) async {
   final name = scanSafeName(d.name);
   if (d.isCard && d.pages.length == 2) {
     final out = File('${tmp.path}/$name.jpg');
-    await out.writeAsBytes(await composeCardJpeg(d.pages, balanced: balanced), flush: true);
+    await out.writeAsBytes(
+        await addSignatureStrip(await composeCardJpeg(d.pages, balanced: balanced),
+            q: balanced ? kPdfJpegQuality : 95),
+        flush: true);
     return [out.path];
   }
   final res = <String>[];
   for (var i = 0; i < d.pages.length; i++) {
     final pg = d.pages[i];
     var b = pg.marks.isEmpty ? await File(pg.path).readAsBytes() : await _withMarks(pg);
+    b = await addSignatureStrip(b, q: balanced ? kPdfJpegQuality : 95);
     if (balanced) b = await pdfPageJpeg(b);
     final out = File('${tmp.path}/$name${d.pages.length > 1 ? '_${i + 1}' : ''}.jpg');
     await out.writeAsBytes(b, flush: true);
