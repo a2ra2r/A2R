@@ -6361,15 +6361,15 @@ Future<Tag?> signatureStrip(double width) async {
 }
 
 /// بيضيف شريط التوقيع المدمج تحت صورة جاهزة (للمشاركة/السكانر).
-/// التركيب بالرسم المباشر (Canvas) مش بمسار BMP، ولو فشل بمقاس الصورة
-/// الكامل بيعيد المحاولة بمقاس أصغر — ومبيرجعش الصورة من غير توقيع
-/// بصمت أبداً: لو فشل خالص بيرمي خطأ واضح بدل مخرج ناقص.
+/// التركيب على المعالج صف صف زي باقي المخرجات، مش برسم صورة كاملة
+/// على كارت الشاشة: الرسم الكبير كان ممكن يطلّع الصورة كلها نويز على
+/// بعض الموبايلات. ولو فشل بمقاس الصورة الكامل بيعيد المحاولة بمقاس
+/// أصغر، ومبيرجعش صورة مشوّشة أو من غير توقيع بصمت أبداً.
 Future<Uint8List> addSignatureStrip(Uint8List bytes, {int q = 95}) async {
   Object? lastErr;
   for (final cap in <int?>[null, 2400, 1600]) {
     ui.Image? img;
-    ui.Image? stripImg;
-    ui.Image? out;
+    var handedOff = false;
     try {
       img = await decodeImage(bytes, maxWidth: cap);
       if (cap != null && img.width < cap) {
@@ -6380,61 +6380,21 @@ Future<Uint8List> addSignatureStrip(Uint8List bytes, {int q = 95}) async {
       }
       final strip = await signatureStrip(img.width.toDouble());
       if (strip == null) throw Exception('تعذر رسم شريط التوقيع');
-      stripImg = await decodeImage(strip.png);
-      final ow = img.width, oh = img.height + stripImg.height;
-      final rec = ui.PictureRecorder();
-      final c = Canvas(rec, Rect.fromLTWH(0, 0, ow.toDouble(), oh.toDouble()));
-      c.drawRect(Rect.fromLTWH(0, 0, ow.toDouble(), oh.toDouble()),
-          Paint()..color = Colors.white);
-      c.drawImage(img, Offset.zero, Paint());
-      c.drawImage(stripImg, Offset(0, img.height.toDouble()), Paint());
-      out = await rec.endRecording().toImage(ow, oh);
-      final png = await out.toByteData(format: ui.ImageByteFormat.png);
-      if (png == null) throw Exception('تعذر حفظ الصورة بالتوقيع');
-      final jpg = await FlutterImageCompress.compressWithList(
-        png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
-        minWidth: ow,
-        minHeight: oh,
-        quality: q,
-        format: CompressFormat.jpeg,
-      );
-      if (!_isJpegHeader(jpg)) throw Exception('الصورة بالتوقيع طلعت مشوّهة');
-      final nz = await imageSize(jpg);
-      if (nz.w != ow || nz.h != oh) {
-        throw Exception('أبعاد الصورة بالتوقيع اتغيرت');
-      }
-      // فحص الشريط نفسه: لازم يطلع أبيض (التوقيع صغير على الشمال بس)،
-      // مش منقّط/مشوّش زي ما حصل في السكانر
-      final chk = await decodeImage(jpg, maxWidth: 240);
-      try {
-        final bd = await chk.toByteData(format: ui.ImageByteFormat.rawRgba);
-        if (bd != null) {
-          final px = _bytesOf(bd);
-          final stripRows = math.max(1, (chk.height * stripImg.height / oh).round());
-          var sum = 0.0, cnt = 0;
-          for (var y = chk.height - stripRows; y < chk.height; y++) {
-            for (var x = chk.width ~/ 4; x < chk.width; x++) {
-              final j = (y * chk.width + x) * 4;
-              sum += (px[j] * 54 + px[j + 1] * 183 + px[j + 2] * 19) >> 8;
-              cnt++;
-            }
-          }
-          if (cnt > 0 && sum / cnt < 200) {
-            throw Exception('شريط التوقيع طلع مشوّش');
-          }
-        }
-      } finally {
-        chk.dispose();
-      }
-      AppLog.i('sigStrip canvas ${ow}x$oh cap=$cap');
-      return jpg;
+      handedOff = true; // _composeEncode بيقفل الصورة بنفسه
+      return await _composeEncode(img, strip,
+          ow: img.width,
+          oh: img.height + strip.h.ceil(),
+          ix: 0,
+          iy: 0,
+          tx: 0,
+          ty: img.height,
+          q: q,
+          label: 'sigStrip');
     } catch (e, st) {
       lastErr = e;
       AppLog.e('addSignatureStrip cap=$cap', e, st);
     } finally {
-      img?.dispose();
-      stripImg?.dispose();
-      out?.dispose();
+      if (!handedOff) img?.dispose();
     }
   }
   throw Exception('تعذر إضافة التوقيع للصورة: $lastErr');
@@ -6712,6 +6672,107 @@ Future<double?> _jpegMeanLum(Uint8List jpg) async {
   }
 }
 
+
+/// بصمة صغيرة لشكل الصورة (٤٨×٤٨ رمادي) لفحص إن الناتج هو نفس الصورة
+/// فعلًا، مش نويز بنفس متوسط السطوع. متوسط السطوع لوحده كان بيعدّي
+/// الصورة المشوّشة لأن النويز ممكن يحتفظ بنفس المتوسط.
+const _thumbN = 48;
+
+Future<List<double>?> _imageThumb(Uint8List bytes) async {
+  try {
+    final img = await decodeImage(bytes, maxWidth: 96);
+    try {
+      final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bd == null || img.width <= 0 || img.height <= 0) return null;
+      final px = _bytesOf(bd);
+      return [
+        for (var ty = 0; ty < _thumbN; ty++)
+          for (var tx = 0; tx < _thumbN; tx++)
+            () {
+              final x = ((tx + 0.5) * img.width / _thumbN).floor().clamp(0, img.width - 1);
+              final y = ((ty + 0.5) * img.height / _thumbN).floor().clamp(0, img.height - 1);
+              final j = (y * img.width + x) * 4;
+              return ((px[j] * 54 + px[j + 1] * 183 + px[j + 2] * 19) >> 8).toDouble();
+            }()
+      ];
+    } finally {
+      img.dispose();
+    }
+  } catch (e, st) {
+    AppLog.e('_imageThumb', e, st);
+    return null;
+  }
+}
+
+bool _thumbMatches(List<double>? a, List<double>? b, {double maxMad = 30}) {
+  if (a == null || b == null || a.length != b.length || a.isEmpty) return false;
+  var mad = 0.0, ma = 0.0, mb = 0.0;
+  for (var i = 0; i < a.length; i++) {
+    mad += (a[i] - b[i]).abs();
+    ma += a[i];
+    mb += b[i];
+  }
+  mad /= a.length;
+  ma /= a.length;
+  mb /= b.length;
+  var cov = 0.0, va = 0.0, vb = 0.0;
+  for (var i = 0; i < a.length; i++) {
+    cov += (a[i] - ma) * (b[i] - mb);
+    va += (a[i] - ma) * (a[i] - ma);
+    vb += (b[i] - mb) * (b[i] - mb);
+  }
+  final corr = va <= 0 || vb <= 0 ? 0.0 : cov / math.sqrt(va * vb);
+  return mad <= maxMad && (corr >= 0.5 || mad <= 12);
+}
+
+Future<bool> _sameImageLook(Uint8List a, Uint8List b) async =>
+    _thumbMatches(await _imageThumb(a), await _imageThumb(b));
+
+/// الشكل المتوقع لتركيب الصورة والورقة، من نفس البكسلات اللي هتتركّب،
+/// عشان نقارن بيه الناتج بعد الضغط ونرفض أي نويز بدل ما يتبعت.
+List<double> _expectedComposeThumb(Map<String, dynamic> a, int ow, int oh) {
+  final img = a['img'] as Uint8List;
+  final iw = a['iw'] as int, ih = a['ih'] as int;
+  final ix = a['ix'] as int, iy = a['iy'] as int;
+  void layer(List<double> rgb, Uint8List? px, int w, int h, int ox, int oy, int x, int y) {
+    if (px == null) return;
+    final sx = x - ox, sy = y - oy;
+    if (sx < 0 || sx >= w || sy < 0 || sy >= h) return;
+    final j = (sy * w + sx) * 4;
+    final al = px[j + 3];
+    if (al == 0) return;
+    final k = 1 - al / 255;
+    for (var c = 0; c < 3; c++) {
+      rgb[c] = px[j + c] + rgb[c] * k;
+    }
+  }
+
+  return [
+    for (var ty = 0; ty < _thumbN; ty++)
+      for (var tx = 0; tx < _thumbN; tx++)
+        () {
+          final x = ((tx + 0.5) * ow / _thumbN).floor().clamp(0, ow - 1);
+          final y = ((ty + 0.5) * oh / _thumbN).floor().clamp(0, oh - 1);
+          final rgb = <double>[255, 255, 255];
+          final sx = x - ix, sy = y - iy;
+          if (sx >= 0 && sx < iw && sy >= 0 && sy < ih) {
+            final j = (sy * iw + sx) * 4;
+            rgb[0] = img[j].toDouble();
+            rgb[1] = img[j + 1].toDouble();
+            rgb[2] = img[j + 2].toDouble();
+          }
+          layer(rgb, a['tag2'] as Uint8List?, a['tw2'] as int, a['th2'] as int,
+              a['tx2'] as int, a['ty2'] as int, x, y);
+          layer(rgb, a['tag'] as Uint8List, a['tw'] as int, a['th'] as int,
+              a['tx'] as int, a['ty'] as int, x, y);
+          return (rgb[0] * 54 + rgb[1] * 183 + rgb[2] * 19) / 256;
+        }()
+  ];
+}
+
+Future<bool> _jpegMatchesThumb(Uint8List jpg, List<double> expected) async =>
+    _thumbMatches(expected, await _imageThumb(jpg));
+
 /// تركيب مباشر بصيغة BMP 24 بت (من غير نسخة RGBA كاملة تانية ولا ضغط PNG): الصورة + الورقة، صف صف.
 /// بيرجّع BMP جاهز للضغط JPEG ومتوسط السطوع بنفس عينات _meanLum.
 Map<String, dynamic> _composeBmpJob(Map<String, dynamic> a) {
@@ -6855,6 +6916,7 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     'tx2': ex,
     'ty2': ey,
   };
+  final expectedThumb = _expectedComposeThumb(args, ow, oh);
   try {
     final r = await compute(_composeBmpJob, args);
     final jpg = await FlutterImageCompress.compressWithList(
@@ -6867,7 +6929,11 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     final got = await _jpegMeanLum(jpg);
     final want = r['lum'] as double;
     AppLog.i('$label bmp ${ow}x$oh ${jpg.length ~/ 1024}KB lum want=${want.toStringAsFixed(0)} got=${got?.toStringAsFixed(0)}');
-    if (_isJpegHeader(jpg) && got != null && (got - want).abs() < 25) return jpg;
+    if (_isJpegHeader(jpg) &&
+        got != null &&
+        (got - want).abs() < 25 &&
+        await _jpegMatchesThumb(jpg, expectedThumb)) return jpg;
+    AppLog.i('$label bmp rejected: output does not match composed image');
   } catch (e, st) {
     AppLog.e('$label.bmp', e, st);
   }
@@ -6888,7 +6954,10 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     format: CompressFormat.jpeg,
   );
   final got = await _jpegMeanLum(jpg);
-  if (_isJpegHeader(jpg) && got != null && (got - want).abs() < 25) return jpg;
+  if (_isJpegHeader(jpg) &&
+      got != null &&
+      (got - want).abs() < 25 &&
+      await _jpegMatchesThumb(jpg, expectedThumb)) return jpg;
   throw Exception('الصورة النهائية طلعت مشوّهة، الأصل محفوظ. جرّب تاني أو وضع الأداء Lite');
 }
 
@@ -7522,6 +7591,7 @@ Future<String> waShareCopy(String path, {required bool enhance, bool fullRes = f
       'max': fullRes ? kNoResizeSide : kWaMaxSide,
     };
     Uint8List? jpg;
+    final expectedThumb = await _imageThumb(raw);
     // المسار الأساسي: BMP (نفس البكسلات من غير ترميز PNG كامل الحجم). لو فشل أو الناتج مشوّه بنرجع للمسار القديم (PNG) بنفس الأبعاد والجودة.
     try {
       final r = await compute(_waCopyJob, <String, dynamic>{...args, 'bmp': true});
@@ -7533,7 +7603,10 @@ Future<String> waShareCopy(String path, {required bool enhance, bool fullRes = f
         final got = await _jpegMeanLum(j);
         final want = r['lum'] as double;
         AppLog.i('waCopy bmp ${bw}x$bh ${j.length ~/ 1024}KB lum want=${want.toStringAsFixed(0)} got=${got?.toStringAsFixed(0)}');
-        if (_isJpegHeader(j) && got != null && (got - want).abs() < 25) jpg = j;
+        if (_isJpegHeader(j) &&
+            got != null &&
+            (got - want).abs() < 25 &&
+            _thumbMatches(expectedThumb, await _imageThumb(j), maxMad: 55)) jpg = j;
       }
     } catch (e, st) {
       AppLog.e('waCopy.bmp', e, st);
@@ -7559,7 +7632,8 @@ Future<String> waShareCopy(String path, {required bool enhance, bool fullRes = f
         quality: fullRes ? 100 : 95,
         format: CompressFormat.jpeg,
       );
-      if (!_isJpegHeader(jpg)) {
+      if (!_isJpegHeader(jpg) ||
+          !_thumbMatches(expectedThumb, await _imageThumb(jpg), maxMad: 55)) {
         if (fullRes) throw Exception('نسخة الإرسال طلعت غير سليمة');
         return path;
       }
@@ -7814,6 +7888,7 @@ Future<Uint8List> pdfPageJpeg(Uint8List bytes) async {
     if (math.min(nz.w, nz.h) < side - 2) return bytes; // اتصغّرت أكتر من المطلوب: نرجع للأصل
     final a = await _jpegMeanLum(bytes), b = await _jpegMeanLum(c);
     if (a == null || b == null || (a - b).abs() >= 25) return bytes;
+    if (!await _sameImageLook(bytes, c)) return bytes;
     return c;
   } catch (e, st) {
     AppLog.e('pdf.fit', e, st);
@@ -7843,7 +7918,7 @@ Future<File> buildReceiptsPdf(Session s, List<String> receipts,
               minHeight: 2200,
               quality: 78,
               format: CompressFormat.jpeg);
-          if (c.isNotEmpty && c.length < bytes.length && await _decodesOk(c)) bytes = c;
+          if (c.isNotEmpty && c.length < bytes.length && await _sameImageLook(bytes, c)) bytes = c;
         } catch (e, st) {
           AppLog.e('pdf.compact', e, st);
         }
@@ -30239,7 +30314,8 @@ Future<List<String>> buildScanJpgs(ScanDoc d, {bool balanced = true}) async {
 
 /// نسخة من الصفحة عليها التوقيع/الختم (للمشاركة كـ JPG بس). جودة JPEG بتاعة السكانر (الأصل).
 Future<Uint8List> _withMarks(ScanPage pg) async {
-  final img = await decodeImage(await File(pg.path).readAsBytes());
+  final srcBytes = await File(pg.path).readAsBytes();
+  final img = await decodeImage(srcBytes);
   try {
     final w = img.width.toDouble(), h = img.height.toDouble();
     final rec = ui.PictureRecorder();
@@ -30257,11 +30333,17 @@ Future<Uint8List> _withMarks(ScanPage pg) async {
     final bd = await out.toByteData(format: ui.ImageByteFormat.png);
     out.dispose();
     if (bd == null) throw Exception('تعذر رسم التوقيع');
-    return await FlutterImageCompress.compressWithList(bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes),
+    final png = bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
+    // رسم الصورة الكاملة ممكن يطلّع نويز على بعض الموبايلات: لو حصل
+    // بنرجّع الصفحة الأصلية بدل صورة مشوّشة، ولو الضغط بس هو اللي
+    // بوّظها بنرجّع الـ PNG السليم والخطوة اللي بعدها بتركّبه على المعالج.
+    if (!await _sameImageLook(srcBytes, png)) return srcBytes;
+    final jpg = await FlutterImageCompress.compressWithList(png,
         minWidth: img.width,
         minHeight: img.height,
         quality: await Store.jpegQuality(profile: ImageQualityProfile.receipts),
         format: CompressFormat.jpeg);
+    return await _sameImageLook(png, jpg) ? jpg : png;
   } finally {
     img.dispose();
   }
