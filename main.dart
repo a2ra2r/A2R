@@ -4367,6 +4367,9 @@ Future<void> _loadEmbeddedFont() async {
 /// الأسماء والوحدات بتتبني جوه التطبيق من ملف data.xlsx وقت البناء (assets/data.json).
 const kVersion = String.fromEnvironment('APP_VERSION', defaultValue: 'dev');
 const kImageQualityRevision = 'receipt-q5-smooth';
+/// بصمة شكل ورقة بيانات الإيصالات في الـ PDF: لو اتغيّرت، الـ PDF الجاهز
+/// القديم (اللي لسه ما اتبعتش) يتعمل تاني بالشكل الجديد بدل ما يفضل بالقديم.
+const kPdfTagRev = 'sig-page-small-1';
 
 const kTagFont = 0.05; // حجم خط الورقة (نسبة من عرض الصورة)
 const kTagTop = 0.03; // بُعد ورقة الباتش عن أعلى الصورة
@@ -6508,17 +6511,25 @@ Future<bool> _tagLooksOk(Uint8List png) async {
 }
 
 /// بترسم الورقة وتتأكد إنها سليمة، ولو طلعت مشوّهة بتعيد الرسم (لحد 3 مرات).
-Future<Tag> receiptTag(double w, Session s, {bool batch = false}) async {
+Future<Tag> receiptTag(double w, Session s,
+    {bool batch = false, int? page, int? pages}) async {
   late Tag t;
   for (var i = 0; i < 3; i++) {
-    t = await _renderTag(w, s, batch: batch);
+    t = await _renderTag(w, s, batch: batch, page: page, pages: pages);
     if (await _tagLooksOk(t.png)) return t;
     AppLog.i('tag garbled, retry ${i + 1}');
   }
   return t;
 }
 
-Future<Tag> _renderTag(double w, Session s, {bool batch = false}) async {
+/// أوراق الإيصالات لكل صفحة برقمها (للمعاينة زي الناتج النهائي بالظبط).
+Future<List<Tag>> receiptPageTags(Session s, int count) async => [
+      for (var i = 0; i < count; i++)
+        await receiptTag(1000, s, page: i + 1, pages: count)
+    ];
+
+Future<Tag> _renderTag(double w, Session s,
+    {bool batch = false, int? page, int? pages}) async {
   var fs = w * kTagFont * (batch ? 1.0 : kReceiptTagScale);
   final unitLine = s.building == null ? s.unit.name : '${s.unit.name} - ${s.building}';
   final baseL2 = batch ? _isoLtr(s.date) : '${_isoLtr('TID: ${s.unit.tid}')}  |  ${_isoLtr(s.date)}';
@@ -6527,10 +6538,16 @@ Future<Tag> _renderTag(double w, Session s, {bool batch = false}) async {
   // في الجزء الفاضي جنب سطر التاريخ، وفي الباتش أصغر شوية كمان.
   final sigImg = await outSignatureImage();
   late TextPainter l1, l2;
+  TextPainter? pg;
   late double pad, gap, ch, cw, sigW, sigH;
   for (var i = 0; i < 6; i++) {
     l1 = _tp('${s.name}  |  $unitLine', fs, TextDirection.rtl);
     l2 = _tp(baseL2, fs, TextDirection.rtl);
+    // رقم الصفحة بس (من غير عدّ إيصالات) وبخط صغير تحت على الشمال،
+    // بعيد عن الاسم فوق وعن التوقيع تحت على اليمين فمفيش تداخل.
+    pg = (!batch && page != null && pages != null && pages > 0)
+        ? _tp('$page / $pages', fs * 0.55, TextDirection.ltr)
+        : null;
     pad = fs * (batch ? 0.6 : 0.3);
     gap = fs * (batch ? 0.25 : 0.12);
     ch = l1.height + l2.height + gap + pad * 2;
@@ -6540,7 +6557,7 @@ Future<Tag> _renderTag(double w, Session s, {bool batch = false}) async {
     cw = batch ? textW + pad * 2 : w * 0.96;
     // تصغير الخط عند الحاجة بس، وبحد أدنى عشان الورقة تفضل مقروءة:
     // الاسم لازم يفضل بعرض الورقة، وسطر التاريخ يسيب مكان التوقيع على اليمين.
-    final l2Room = cw - sigW - pad * 3;
+    final l2Room = cw - sigW - (pg?.width ?? 0) - pad * 4;
     if ((textW + pad * 2 > cw || l2.width > l2Room) && fs > w * 0.032) {
       var k = 1.0;
       if (textW + pad * 2 > cw) k = math.min(k, cw / (textW + pad * 2));
@@ -6566,8 +6583,14 @@ Future<Tag> _renderTag(double w, Session s, {bool batch = false}) async {
   l1.paint(c, Offset((cw - l1.width) / 2, pad));
   // سطر التاريخ في مكانه الأصلي في النص، ويتزاح شمال بس لو هيخبط في التوقيع
   final l2MaxX = cw - pad - sigW - pad * 0.5 - l2.width;
-  l2.paint(c, Offset(math.max(pad, math.min((cw - l2.width) / 2, l2MaxX)),
-      pad + l1.height + gap));
+  final l2MinX = pad + (pg == null ? 0 : pg.width + pad * 0.5);
+  l2.paint(
+      c,
+      Offset(math.max(l2MinX, math.min((cw - l2.width) / 2, l2MaxX)),
+          pad + l1.height + gap));
+  if (pg != null) {
+    pg.paint(c, Offset(pad, ch - pad * 0.6 - pg.height));
+  }
   if (sigImg != null) {
     c.drawImageRect(
         sigImg,
@@ -7744,14 +7767,15 @@ Future<String> sysShareCopy(String path, Session s) async {
   }
 }
 
-Future<Uint8List> composeReceiptImage(String path, Session s) async {
+Future<Uint8List> composeReceiptImage(String path, Session s,
+    {int? page, int? pages}) async {
   final src = await File(path).readAsBytes();
   if (await Store.tagHidden(path)) return addSignatureStrip(src);
   final sz = await imageSize(src);
   final maxSide = getMaxSide(await Store.perfMode(), profile: ImageQualityProfile.receipts);
   final img = await decodeImage(src, maxWidth: sz.w > maxSide ? maxSide : null);
   final iw = img.width, ih = img.height;
-  final tag = await receiptTag(iw.toDouble(), s);
+  final tag = await receiptTag(iw.toDouble(), s, page: page, pages: pages);
   final pad = iw * kBandPad;
   final band = (tag.h + pad * 2).ceil();
   final oh = ih + band; // التوقيع جوه الورقة تحت على اليمين في الجزء الفاضي
@@ -7835,7 +7859,7 @@ Future<File> buildReceiptsPdf(Session s, List<String> receipts,
       pw.MemoryImage? pTagImg;
       var tw = 0.0, th = 0.0, bandH = 0.0;
       if (!hide) {
-        pTag = await receiptTag(1000, s);
+        pTag = await receiptTag(1000, s, page: i + 1, pages: receipts.length);
         pTagImg = pw.MemoryImage(pTag.png);
         tw = pageW * pTag.w / 1000;
         th = pageW * pTag.h / 1000;
@@ -7893,7 +7917,7 @@ String _dayKey() {
 /// كل باتش/إيصالات قديمة بتتحفظ هنا كـ "جلسة" (نفس مفاتيح الإعدادات بتاعتها بالظبط)
 /// ومبتتمسحش غير لما الموظف يمسحها بإيده. الأحدث الأول.
 class SavedSlots {
-  static const rcKeys = <String>['draft', 'pdfPath', 'pdfTime', 'pdfImgs', 'rcSentAt', 'rcSentImgs', 'pdfWho', 'extOriginReceipts'];
+  static const rcKeys = <String>['draft', 'pdfPath', 'pdfTime', 'pdfImgs', 'rcSentAt', 'rcSentImgs', 'pdfWho', 'pdfTagRev', 'extOriginReceipts'];
   static const biKeys = <String>[
     'batchImg', 'batchSentAt', 'bi_count', 'bi_pi', 'bi_col', 'bi_total', 'systemImg',
     'bt_count', 'bt_pi', 'bt_col', 'bt_total', // الأرقام اللي الموظف كتبها للباتش ده (بتتحفظ وهو بيكتب)
@@ -8787,6 +8811,7 @@ class Store {
     await p.setString('pdfPath', f.path);
     await p.setInt('pdfTime', DateTime.now().millisecondsSinceEpoch);
     await p.setStringList('pdfImgs', imgs);
+    await p.setString('pdfTagRev', kPdfTagRev);
     if (who != null) {
       await p.setString('pdfWho', who);
     } else {
@@ -8811,19 +8836,20 @@ class Store {
       final n = DateTime.now();
       if (made.year != n.year || made.month != n.month || made.day != n.day) return false;
       final who = p.getString('pdfWho');
-      if (who == null) {
+      final revOk = p.getString('pdfTagRev') == kPdfTagRev;
+      if (who == null && revOk) {
         // PDF من النسخة القديمة: نعتبره بالحساب الحالي
         await p.setString('pdfWho', s.who);
         return false;
       }
-      if (who == s.who) return false;
+      if (who == s.who && revOk) return false;
       final imgs = (p.getStringList('pdfImgs') ?? []).where((e) => File(e).existsSync()).toList();
       if (imgs.isEmpty) return false;
       final f = await buildReceiptsPdf(s, imgs);
       await p.remove('pdfPath'); // الغلط مبيتحفظش في «ملفاتي»
       await setPdf(f, imgs, s.who);
       if (path != f.path) await del(path);
-      AppLog.i('pdf rebuilt after account change');
+      AppLog.i('pdf rebuilt after account/tag change');
       return true;
     } catch (e, st) {
       AppLog.e('refreshPdfForAccount', e, st);
@@ -8841,6 +8867,7 @@ class Store {
     await p.remove('pdfTime');
     await p.remove('pdfImgs');
     await p.remove('pdfWho');
+    await p.remove('pdfTagRev');
   }
 
   /// بعد إرسال الإيصالات: الصور والـ PDF بيفضلوا ١٢ ساعة (قابلين للتعديل وإعادة الإرسال).
@@ -22510,6 +22537,7 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
   int? _pdfBytes;
   bool _compressed = false;
   Tag? tag;
+  List<Tag> pageTags = [];
   final Set<String> noTags = {};
   bool busy = false;
   bool shared = false; // اتبعت PDF أو الصور فعلاً
@@ -22529,6 +22557,7 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
   Future<void> _load() async {
     try {
       final t = await receiptTag(1000, widget.session);
+      final pts = await receiptPageTags(widget.session, widget.imgs.length);
       final nts = <String>{};
       for (final x in widget.imgs) {
         if (await Store.tagHidden(x)) nts.add(x);
@@ -22538,6 +22567,7 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
       if (!mounted) return;
       setState(() {
         tag = t;
+        pageTags = pts;
         _pdfBytes = sz;
         _compressed = isComp;
         noTags
@@ -22625,7 +22655,8 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
     try {
       final dir = await getTemporaryDirectory();
       for (var i = 0; i < n; i++) {
-        final bytes = await composeReceiptImage(widget.imgs[i], widget.session);
+        final bytes = await composeReceiptImage(widget.imgs[i], widget.session,
+            page: i + 1, pages: widget.imgs.length);
         final f = File('${dir.path}/${widget.session.pdfName}_${i + 1}.jpg');
         await f.writeAsBytes(bytes, flush: true);
         files.add(f.path);
@@ -22671,15 +22702,15 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
                   builder: (_) => ZoomPage(
                       initialIndex: i,
                       pages: [
-                        for (final p in widget.imgs)
+                        for (var j = 0; j < widget.imgs.length; j++)
                           ReceiptPreview(
-                              path: p,
-                              tag: tag!,
-                              showTag: !noTags.contains(p),)
+                              path: widget.imgs[j],
+                              tag: j < pageTags.length ? pageTags[j] : tag!,
+                              showTag: !noTags.contains(widget.imgs[j]),)
                       ],
                       child: ReceiptPreview(
                           path: path,
-                          tag: tag!,
+                          tag: i < pageTags.length ? pageTags[i] : tag!,
                           showTag: show,)))),
           child: Container(
             decoration: BoxDecoration(
@@ -22689,7 +22720,7 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
             ),
             child: ReceiptPreview(
                 path: path,
-                tag: tag!,
+                tag: i < pageTags.length ? pageTags[i] : tag!,
                 cacheWidth: 900,
                 showTag: show,),
           ),
@@ -24947,6 +24978,8 @@ class ReceiptsScreen extends StatefulWidget {
 class _ReceiptsScreenState extends State<ReceiptsScreen> {
   List<String> imgs = [];
   Tag? tag;
+  List<Tag> pageTags = [];
+  bool _pageTagsBusy = false;
   File? built;
   bool busy = false;
   bool loaded = false;
@@ -25374,9 +25407,26 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     super.dispose();
   }
 
+  Tag _tagFor(int i) => i < pageTags.length ? pageTags[i] : tag!;
+
+  /// أوراق المعاينة برقم كل صفحة؛ بتتجدّد لو عدد الصفحات اتغيّر.
+  void _refreshPageTags() {
+    if (_pageTagsBusy || pageTags.length == imgs.length) return;
+    _pageTagsBusy = true;
+    final n = imgs.length;
+    receiptPageTags(widget.session, n).then((pts) {
+      _pageTagsBusy = false;
+      if (mounted && imgs.length == n) setState(() => pageTags = pts);
+    }).catchError((Object e, StackTrace st) {
+      _pageTagsBusy = false;
+      AppLog.e('pageTags', e, st);
+    });
+  }
+
   Future<void> _load({bool fromUndo = false}) async {
     final d = await Store.draft();
     final t = await receiptTag(1000, widget.session);
+    final pts = await receiptPageTags(widget.session, d.length);
     if (await Store.refreshPdfForAccount(widget.session) && mounted) {
       snack(context, 'ملف PDF الإيصالات اتعمل تاني بالبيانات الجديدة');
     }
@@ -25390,7 +25440,10 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       if (await Store.isKept(x)) kp.add(x);
     }
     File? b;
-    if (f != null && d.isNotEmpty && used.length == d.length) {
+    final revOk =
+        (await SharedPreferences.getInstance()).getString('pdfTagRev') ==
+            kPdfTagRev;
+    if (f != null && revOk && d.isNotEmpty && used.length == d.length) {
       var same = true;
       for (var i = 0; i < d.length; i++) {
         if (d[i] != used[i]) same = false;
@@ -25407,6 +25460,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
         ..addAll(kp);
       imgs = d;
       tag = t;
+      pageTags = pts;
       built = b;
       filter = fl;
       loaded = true;
@@ -25740,7 +25794,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
             '${(await getTemporaryDirectory()).path}/share_${DateTime.now().microsecondsSinceEpoch}');
         await dir.create(recursive: true);
         for (var i = 0; i < n; i++) {
-          final bytes = await composeReceiptImage(targets[i], widget.session);
+          final bytes = await composeReceiptImage(targets[i], widget.session,
+              page: i + 1, pages: n);
           final f = File('${dir.path}/${widget.session.pdfName}_${i + 1}.jpg');
           await f.writeAsBytes(bytes, flush: true);
           files.add(f.path);
@@ -26336,7 +26391,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                   final p = imgs[idx.clamp(0, imgs.length - 1)];
                   return ReceiptPreview(
                       path: p,
-                      tag: tag!,
+                      tag: _tagFor(idx.clamp(0, imgs.length - 1)),
                       showTag: !noTags.contains(p),);
                 },
                 bottomBarBuilder: (ctx, idx, refresh) {
@@ -26346,7 +26401,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                 },
                 child: ReceiptPreview(
                     path: imgs[i],
-                    tag: tag!,
+                    tag: _tagFor(i),
                     showTag: !noTags.contains(imgs[i]),))));
   }
 
@@ -26391,7 +26446,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                         width: 300,
                         child: ReceiptPreview(
                             path: path,
-                            tag: tag!,
+                            tag: _tagFor(i),
                             cacheWidth: 300,
                             showTag: !noTags.contains(path),)),
                   ),
@@ -26427,6 +26482,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (loaded && pageTags.length != imgs.length) _refreshPageTags();
     return PopScope(
       canPop: !_extDirty || _extLeaving,
       onPopInvokedWithResult: (didPop, _) {
