@@ -6250,6 +6250,42 @@ Uint8List outSignatureBytes() =>
 String _sigStripKey = '';
 Tag? _sigStripCache;
 
+/// ارتفاع شريط التوقيع كنسبة من عرض الصورة (مقاس من التوقيع المدمج نفسه):
+/// المعاينة بتحجز مكانه بنفس النسبة قبل ما الشريط يترسم، فمفيش قفزة في الشكل.
+const double kSigStripRatio = 0.148;
+
+Future<Tag?>? _sigPreviewFuture;
+
+/// شريط التوقيع للمعاينة: بيترسم مرة واحدة ويتخزن، فإعادة بناء الشاشة
+/// (تكبير/تمرير) مبتعيدش فك التوقيع كل مرة.
+Future<Tag?> signatureStripPreviewTag() =>
+    _sigPreviewFuture ??= signatureStrip(1000);
+
+/// شريط التوقيع زي ما بيطلع في الناتج النهائي بالظبط (أبيض تحت خالص،
+/// التوقيع شماله صغير ومقروء) — للمعاينة في الباتش والإيصالات.
+class SignatureStripPreview extends StatelessWidget {
+  final double width;
+  const SignatureStripPreview({super.key, required this.width});
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Tag?>(
+        future: signatureStripPreviewTag(),
+        builder: (_, snap) {
+          final strip = snap.data;
+          if (strip == null) {
+            return SizedBox(
+                width: width,
+                height: width * kSigStripRatio,
+                child: const ColoredBox(color: Colors.white));
+          }
+          return Image.memory(strip.png,
+              width: width,
+              height: width * strip.h / 1000,
+              fit: BoxFit.fill,
+              gaplessPlayback: true);
+        },
+      );
+}
+
 /// شريط أبيض بعرض الصورة والتوقيع المدمج شماله بحوالي ٢١٪ من العرض
 /// (صغير ومقروء). افتراضي دايماً في كل مخرج.
 Future<Tag?> signatureStrip(double width) async {
@@ -11813,10 +11849,13 @@ class TaggedImage extends StatelessWidget {
         var cw = cons.maxWidth;
         double? ch;
         if (aspect != null) {
+          // الصورة + شريط التوقيع تحتها (زي الناتج النهائي) بيتحسبوا مع بعض
+          // في الارتفاع المتاح، فالشريط يبان كله من غير ما يتقص
+          final eff = aspect! + kSigStripRatio;
           ch = cw * aspect!;
-          if (cons.hasBoundedHeight && ch > cons.maxHeight) {
-            ch = cons.maxHeight;
-            cw = ch / aspect!;
+          if (cons.hasBoundedHeight && cw * eff > cons.maxHeight) {
+            cw = cons.maxHeight / eff;
+            ch = cw * aspect!;
           }
         }
         final dw = cw * pos.s;
@@ -11853,9 +11892,12 @@ class TaggedImage extends StatelessWidget {
                 child: t),
         ]);
         return Center(
-            child: ch != null
-                ? SizedBox(width: cw, height: ch, child: stack)
-                : SizedBox(width: cw, child: stack));
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ch != null
+              ? SizedBox(width: cw, height: ch, child: stack)
+              : SizedBox(width: cw, child: stack),
+          SignatureStripPreview(width: cw),
+        ]));
       });
 }
 
@@ -12173,9 +12215,12 @@ class ReceiptPreview extends StatelessWidget {
             child: Image.memory(tag.png,
                 width: cw * tag.w / 1000, height: cw * tag.h / 1000, fit: BoxFit.fill),
           );
-          return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: bottom ? [pic, if (showTag) band] : [if (showTag) band, pic]);
+          return Column(mainAxisSize: MainAxisSize.min, children: [
+            if (!bottom && showTag) band,
+            pic,
+            if (bottom && showTag) band,
+            SignatureStripPreview(width: cw),
+          ]);
         }
         final tw = cw * k;
         final th = tw * tag.h / tag.w;
@@ -12190,11 +12235,12 @@ class ReceiptPreview extends StatelessWidget {
         );
         final picBox = Container(
             width: full, color: Colors.white, alignment: Alignment.center, child: pic);
-        return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: bottom
-                ? [picBox, if (showTag) band]
-                : [if (showTag) band, picBox]);
+        return Column(mainAxisSize: MainAxisSize.min, children: [
+          if (!bottom && showTag) band,
+          picBox,
+          if (bottom && showTag) band,
+          SignatureStripPreview(width: full),
+        ]);
       });
 }
 
