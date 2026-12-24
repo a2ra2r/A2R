@@ -8184,9 +8184,23 @@ class Store {
 
   static Future<void> setFilter(ScanFilter f) async => (await _p).setInt('filter', f.index);
 
-  /// المظهر: 0 داكن (الافتراضي)، 1 زي النظام، 2 فاتح
-  static Future<int> themeSetting() async => ((await _p).getInt('themeMode') ?? 0).clamp(0, 2).toInt();
-  static Future<void> setThemeSetting(int v) async => (await _p).setInt('themeMode', v);
+  /// المظهر: 0 داكن (الافتراضي)، 1 زي النظام، 2 فاتح.
+  /// أول فتح بعد التحديث بيتحوّل للداكن مرة واحدة حتى لو كان محفوظ
+  /// فاتح/نظام من قبل، وبعدها اختيار المستخدم بيفضل محفوظ زي ما هو.
+  static Future<int> themeSetting() async {
+    final p = await _p;
+    if (p.getBool('darkDefaultV1') != true) {
+      await p.setInt('themeMode', 0);
+      await p.setBool('darkDefaultV1', true);
+    }
+    return (p.getInt('themeMode') ?? 0).clamp(0, 2).toInt();
+  }
+
+  static Future<void> setThemeSetting(int v) async {
+    final p = await _p;
+    await p.setInt('themeMode', v);
+    await p.setBool('darkDefaultV1', true);
+  }
 
   /// اللون: 0 ذهبي (الافتراضي)، 1 فضي، 2 أزرق
   static Future<int> paletteSetting() async =>
