@@ -13556,10 +13556,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 /// الـ repo بتاع التطبيق نفسه: منه بنعرف آخر نسخة وننزّل الـ APK.
 const kUpdateRepo = 'a2ra2r/A2R';
-/// نسخة الشير بتتحدث من إصدارات shared-v بس، مش من Latest بتاع النسخة الأساسية.
-const kUpdateTagPrefix = 'shared-v';
+/// نسخة الشير بتتحدث من إصدارات shared-v المنشورة بس وبملف
+/// A2R-Shared.apk بس — عمرها ما بتشوف إصدارات النسخة الأساسية ولا
+/// التجريبي، ومش مربوطة بعلامة Latest بتاعة GitHub.
 const kUpdateApkName = 'A2R-Shared.apk';
 const _kUpdateChannel = MethodChannel('a2r/update');
+
+/// true لو التاج ده بتاع نسخة الشير نفسها (shared-v1.N بالظبط).
+bool a2rIsOwnUpdateTag(String tag) =>
+    RegExp(r'^shared-v1\.\d+$').hasMatch(tag.trim());
 
 /// رقم N من "shared-v1.N" أو "1.N" (ترقيم نسخة الشير). أي شكل تاني = null.
 int? a2rVersionNumber(String v) {
@@ -14223,13 +14228,14 @@ class AppUpdate {
     return (btn: freshBtn, extra: '');
   }
 
-  /// أحدث إصدار شير (shared-v1.N) من قايمة الإصدارات — Latest بتاع GitHub
-  /// بتاع النسخة الأساسية، فالشير مبيقراهوش أبداً.
+  /// أحدث إصدار شير منشور (shared-v1.N) من قايمة الإصدارات — بنتجاهل
+  /// النسخة الأساسية والتجريبي والمسودات، فالشير ما بيشوفش تحديثه
+  /// غير لما يتنشر رسميًا زي الأساسية بالظبط.
   static Future<AppRelease?> fetchLatest() async {
     final c = _client();
     try {
       final req = await c.getUrl(
-          Uri.parse('https://api.github.com/repos/$kUpdateRepo/releases?per_page=30'));
+          Uri.parse('https://api.github.com/repos/$kUpdateRepo/releases?per_page=100'));
       req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
       final res = await req.close().timeout(const Duration(seconds: 20));
       final body =
@@ -14239,9 +14245,11 @@ class AppUpdate {
       if (list is! List) return null;
       AppRelease? best;
       for (final j in list) {
-        if (j is! Map || j['draft'] == true) continue;
+        if (j is! Map || j['draft'] == true || j['prerelease'] == true) {
+          continue;
+        }
         final tag = (j['tag_name'] ?? '').toString();
-        if (!tag.startsWith(kUpdateTagPrefix)) continue;
+        if (!a2rIsOwnUpdateTag(tag)) continue;
         String? apk;
         var size = 0;
         final assets = j['assets'];
@@ -14287,7 +14295,7 @@ class AppUpdate {
         await _UpdDl.pruneInstalled(kVersion, (a, b) => a2rIsNewer(a, b));
       }
       final st = await _UpdDl.stored();
-      if (st != null && a2rIsNewer(st.tag, kVersion)) {
+      if (st != null && a2rIsOwnUpdateTag(st.tag) && a2rIsNewer(st.tag, kVersion)) {
         final rel = AppRelease(
             tag: st.tag,
             apkUrl: st.url,
@@ -14304,7 +14312,7 @@ class AppUpdate {
       _lastCheck = now;
       final r = await fetchLatest();
       if (r != null && r.apkUrl != null && a2rIsNewer(r.tag, kVersion)) {
-        if (st != null && a2rIsNewer(st.tag, r.tag)) {
+        if (st != null && a2rIsOwnUpdateTag(st.tag) && a2rIsNewer(st.tag, r.tag)) {
           // المحفوظ أحدث من المنشور (تجريبي مثلاً): هو اللي يفضل معروض
           await _refreshBanner(_pending!);
         } else {
@@ -14443,7 +14451,7 @@ class AppUpdate {
       // من غير نت: لو في تحديث نازل خلاص/بيتنزّل على الموبايل نعرضه (تثبيت/استكمال)
       final st = await _UpdDl.stored();
       if (!context.mounted) return;
-      if (st != null && a2rIsNewer(st.tag, kVersion, unknownLocalIsOld: true)) {
+      if (st != null && a2rIsOwnUpdateTag(st.tag) && a2rIsNewer(st.tag, kVersion, unknownLocalIsOld: true)) {
         final rel = AppRelease(
             tag: st.tag,
             apkUrl: st.url,
@@ -14477,14 +14485,15 @@ class AppUpdate {
   }
 
   /// أحدث نسخة شير تجريبية (pre-release) فيها A2R-Shared.apk وأحدث من المتثبتة، من رد الـ API بتاع قايمة النسخ.
-  /// التحديث العادي عمره ما بيشوف التجريبي (بيقرا releases/latest بس، وGitHub بيستبعد التجريبي منها).
+  /// التحديث العادي عمره ما بيشوف التجريبي (بيقرا إصداراته المنشورة بس).
+  /// والتجريبي هنا بتاع الشير بس (shared-v1.N + A2R-Shared.apk).
   static AppRelease? pickPreRelease(Object? json, String local) {
     if (json is! List) return null;
     AppRelease? best;
     for (final j in json) {
       if (j is! Map || j['prerelease'] != true || j['draft'] == true) continue;
       final tag = (j['tag_name'] ?? '').toString();
-      if (!tag.startsWith(kUpdateTagPrefix)) continue;
+      if (!a2rIsOwnUpdateTag(tag)) continue;
       String? apk;
       var size = 0;
       final assets = j['assets'];
@@ -14493,10 +14502,10 @@ class AppUpdate {
           if (a is! Map) continue;
           final name = (a['name'] ?? '').toString();
           final u = (a['browser_download_url'] ?? '').toString();
-          if (!name.toLowerCase().endsWith('.apk') || u.isEmpty) continue;
+          if (name != kUpdateApkName || u.isEmpty) continue;
           apk = u;
           size = a['size'] is int ? a['size'] as int : 0;
-          if (name == kUpdateApkName) break;
+          break;
         }
       }
       if (apk == null || !a2rIsNewer(tag, local, unknownLocalIsOld: true)) continue;
@@ -14515,7 +14524,7 @@ class AppUpdate {
   static Future<({bool ok, AppRelease? r})> fetchPreRelease() async {
     final c = _client();
     try {
-      final req = await c.getUrl(Uri.parse('https://api.github.com/repos/$kUpdateRepo/releases?per_page=30'));
+      final req = await c.getUrl(Uri.parse('https://api.github.com/repos/$kUpdateRepo/releases?per_page=100'));
       req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
       final res = await req.close().timeout(const Duration(seconds: 20));
       final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 20));
