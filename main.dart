@@ -6954,6 +6954,13 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     {required int ow, required int oh, required int ix, required int iy, required int tx, required int ty,
     required int q, required String label, Tag? extra, int ex = 0, int ey = 0,
     Uint8List? sourceBytes}) async {
+  // أبعاد صورة المشاركة مضبوطة على مضاعفات ١٦ (زي صور الكاميرا) بحشو
+  // أبيض أقل من ١٦ بكسل على اليمين وتحت: معاينة المشاركة على موبايل أحمد
+  // فضلت تطلع نويز بعد حد المقاس والجودة، والأبعاد العشوائية (٩٣٠×٣٠٨٣
+  // مثلًا) هي اللي ما اتغيرتش في كل المحاولات — فكّاك المعاينة في بعض
+  // الموبايلات بيتلخبط في خطوة الصفوف لما العرض/الطول مش مضبوطين.
+  ow = ((ow + 15) ~/ 16) * 16;
+  oh = ((oh + 15) ~/ 16) * 16;
   final iw = img.width, ih = img.height;
   final tImg = await decodeImage(tag.png);
   final tw = tImg.width, th = tImg.height;
@@ -10665,7 +10672,20 @@ Future<bool> shareFiles(BuildContext context, List<String> paths, {String? text}
   _shareBusy = true;
   try {
     if (text != null) await Clipboard.setData(ClipboardData(text: text));
-    final r = await Share.shareXFiles(paths.map((p) => XFile(p)).toList(), text: text);
+    // نوع الملف صريح مع كل ملف: معاينة المشاركة ما تعتمدش على تخمين
+    // النوع من اسم الملف (أسماء الإيصالات عربي وفيها نقط كتير).
+    String? mimeOf(String p) {
+      final e = p.toLowerCase();
+      if (e.endsWith('.jpg') || e.endsWith('.jpeg')) return 'image/jpeg';
+      if (e.endsWith('.png')) return 'image/png';
+      if (e.endsWith('.pdf')) return 'application/pdf';
+      if (e.endsWith('.txt')) return 'text/plain';
+      return null;
+    }
+    AppLog.i('share ${paths.map((p) => p.split('/').last).join(',')}');
+    final r = await Share.shareXFiles(
+        paths.map((p) => XFile(p, mimeType: mimeOf(p))).toList(),
+        text: text);
     if (text != null && context.mounted) {
       snack(context, 'الوصف اتنسخ، لو مظهرش في الواتساب الصقه');
     }
@@ -22769,11 +22789,16 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
     });
     final files = <String>[];
     try {
-      final dir = await getTemporaryDirectory();
+      final dir = Directory(
+          '${(await getTemporaryDirectory()).path}/share_${DateTime.now().microsecondsSinceEpoch}');
+      await dir.create(recursive: true);
       for (var i = 0; i < n; i++) {
         final bytes = await composeReceiptImage(widget.imgs[i], widget.session,
             page: i + 1, pages: widget.imgs.length);
-        final f = File('${dir.path}/${widget.session.pdfName}_${i + 1}.jpg');
+        // اسم إنجليزي بسيط من غير نقط زيادة: الاسم العربي بنقط كتير
+        // (٨.المنتزه.يوم...) ممكن يلخبط معاينة المشاركة في بعض الموبايلات.
+        final f = File(
+            '${dir.path}/A2R_${widget.session.unit.num}_${DateTime.now().day}-${DateTime.now().month}_${i + 1}.jpg');
         await f.writeAsBytes(bytes, flush: true);
         files.add(f.path);
         if (mounted) setState(() => progress = '${i + 1}/$n');
@@ -25897,7 +25922,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
         for (var i = 0; i < n; i++) {
           final bytes = await composeReceiptImage(targets[i], widget.session,
               page: i + 1, pages: n);
-          final f = File('${dir.path}/${widget.session.pdfName}_${i + 1}.jpg');
+          final f = File(
+              '${dir.path}/A2R_${widget.session.unit.num}_${DateTime.now().day}-${DateTime.now().month}_${i + 1}.jpg');
           await f.writeAsBytes(bytes, flush: true);
           files.add(f.path);
           if (mounted) setState(() => progress = '${i + 1}/$n');
