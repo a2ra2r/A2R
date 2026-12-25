@@ -13556,7 +13556,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 /// الـ repo بتاع التطبيق نفسه: منه بنعرف آخر نسخة وننزّل الـ APK.
 const kUpdateRepo = 'a2ra2r/A2R';
+/// النسخة الأساسية بتتحدث من إصدارات v1.N المنشورة بس وبملف A2R.apk بس —
+/// عمرها ما بتشوف إصدارات الشير (shared-v) ولا التجريبي، ومش مربوطة
+/// بعلامة Latest بتاعة GitHub.
+const kUpdateApkName = 'A2R.apk';
 const _kUpdateChannel = MethodChannel('a2r/update');
+
+/// true لو التاج ده بتاع النسخة الأساسية نفسها (v1.N بالظبط).
+bool a2rIsOwnUpdateTag(String tag) =>
+    RegExp(r'^v1\.\d+$').hasMatch(tag.trim());
 
 /// رقم N من "v1.N" أو "1.N" (نفس ترقيم الـ workflow). أي شكل تاني = null.
 int? a2rVersionNumber(String v) {
@@ -14220,41 +14228,56 @@ class AppUpdate {
     return (btn: freshBtn, extra: '');
   }
 
-  /// طلب واحد بس للـ API (من غير تسجيل دخول). لو فشل: صفحة releases/latest وبنقرا التاج من التحويل.
+  /// أحدث إصدار منشور للنسخة الأساسية نفسها (v1.N) من قايمة الإصدارات:
+  /// بنتجاهل الشير (shared-v) والتجريبي والمسودات، ومش بنعتمد على
+  /// releases/latest عشان علامة Latest لو راحت للشير بالغلط التحديث
+  /// الأساسي يفضل ظاهر. لو الـ API فشل: صفحة releases/latest وبنقرا
+  /// التاج من التحويل، وبرضه ما بنقبلوش إلا لو v1.N بتاعنا.
   static Future<AppRelease?> fetchLatest() async {
     final c = _client();
     try {
       try {
-        final req = await c.getUrl(Uri.parse('https://api.github.com/repos/$kUpdateRepo/releases/latest'));
+        final req = await c.getUrl(Uri.parse(
+            'https://api.github.com/repos/$kUpdateRepo/releases?per_page=100'));
         req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
         final res = await req.close().timeout(const Duration(seconds: 20));
         final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 20));
         if (res.statusCode == 200) {
-          final j = jsonDecode(body);
-          if (j is Map) {
-            final tag = (j['tag_name'] ?? '').toString();
-            String? apk;
-            var size = 0;
-            final assets = j['assets'];
-            if (assets is List) {
-              for (final a in assets) {
-                if (a is! Map) continue;
-                final name = (a['name'] ?? '').toString();
-                final u = (a['browser_download_url'] ?? '').toString();
-                if (!name.toLowerCase().endsWith('.apk') || u.isEmpty) continue;
-                apk = u;
-                size = a['size'] is int ? a['size'] as int : 0;
-                if (name == 'A2R.apk') break;
+          final list = jsonDecode(body);
+          if (list is List) {
+            AppRelease? best;
+            for (final j in list) {
+              if (j is! Map || j['draft'] == true || j['prerelease'] == true) {
+                continue;
               }
-            }
-            if (tag.isNotEmpty) {
+              final tag = (j['tag_name'] ?? '').toString();
+              if (!a2rIsOwnUpdateTag(tag)) continue;
+              String? apk;
+              var size = 0;
+              final assets = j['assets'];
+              if (assets is List) {
+                for (final a in assets) {
+                  if (a is! Map) continue;
+                  final name = (a['name'] ?? '').toString();
+                  final u = (a['browser_download_url'] ?? '').toString();
+                  if (name != kUpdateApkName || u.isEmpty) continue;
+                  apk = u;
+                  size = a['size'] is int ? a['size'] as int : 0;
+                  break;
+                }
+              }
+              if (apk == null) continue;
+              if (best != null && !a2rIsNewer(tag, best.tag)) continue;
               final page = (j['html_url'] ?? '').toString();
-              return AppRelease(
+              best = AppRelease(
                   tag: tag,
                   apkUrl: apk,
                   size: size,
-                  pageUrl: page.isEmpty ? 'https://github.com/$kUpdateRepo/releases/latest' : page);
+                  pageUrl: page.isEmpty
+                      ? 'https://github.com/$kUpdateRepo/releases/tag/$tag'
+                      : page);
             }
+            if (best != null) return best;
           }
         }
       } catch (e) {
@@ -14268,9 +14291,10 @@ class AppUpdate {
       final m = RegExp(r'/releases/tag/([^/?#]+)').firstMatch(loc);
       if (m == null) return null;
       final tag = Uri.decodeComponent(m.group(1)!);
+      if (!a2rIsOwnUpdateTag(tag)) return null;
       return AppRelease(
           tag: tag,
-          apkUrl: 'https://github.com/$kUpdateRepo/releases/download/$tag/A2R.apk',
+          apkUrl: 'https://github.com/$kUpdateRepo/releases/download/$tag/$kUpdateApkName',
           pageUrl: 'https://github.com/$kUpdateRepo/releases/tag/$tag');
     } finally {
       c.close(force: true);
@@ -14289,7 +14313,7 @@ class AppUpdate {
         await _UpdDl.pruneInstalled(kVersion, (a, b) => a2rIsNewer(a, b));
       }
       final st = await _UpdDl.stored();
-      if (st != null && a2rIsNewer(st.tag, kVersion)) {
+      if (st != null && a2rIsOwnUpdateTag(st.tag) && a2rIsNewer(st.tag, kVersion)) {
         final rel = AppRelease(
             tag: st.tag,
             apkUrl: st.url,
@@ -14306,7 +14330,7 @@ class AppUpdate {
       _lastCheck = now;
       final r = await fetchLatest();
       if (r != null && r.apkUrl != null && a2rIsNewer(r.tag, kVersion)) {
-        if (st != null && a2rIsNewer(st.tag, r.tag)) {
+        if (st != null && a2rIsOwnUpdateTag(st.tag) && a2rIsNewer(st.tag, r.tag)) {
           // المحفوظ أحدث من المنشور (تجريبي مثلاً): هو اللي يفضل معروض
           await _refreshBanner(_pending!);
         } else {
@@ -14445,7 +14469,7 @@ class AppUpdate {
       // من غير نت: لو في تحديث نازل خلاص/بيتنزّل على الموبايل نعرضه (تثبيت/استكمال)
       final st = await _UpdDl.stored();
       if (!context.mounted) return;
-      if (st != null && a2rIsNewer(st.tag, kVersion, unknownLocalIsOld: true)) {
+      if (st != null && a2rIsOwnUpdateTag(st.tag) && a2rIsNewer(st.tag, kVersion, unknownLocalIsOld: true)) {
         final rel = AppRelease(
             tag: st.tag,
             apkUrl: st.url,
@@ -14479,13 +14503,15 @@ class AppUpdate {
   }
 
   /// أحدث نسخة تجريبية (pre-release) فيها A2R.apk وأحدث من المتثبتة، من رد الـ API بتاع قايمة النسخ.
-  /// التحديث العادي عمره ما بيشوف التجريبي (بيقرا releases/latest بس، وGitHub بيستبعد التجريبي منها).
+  /// التحديث العادي عمره ما بيشوف التجريبي (بيقرا إصداراته المنشورة بس).
+  /// والتجريبي هنا بتاع النسخة دي بس (v1.N + A2R.apk)، مش بتاع الشير.
   static AppRelease? pickPreRelease(Object? json, String local) {
     if (json is! List) return null;
     AppRelease? best;
     for (final j in json) {
       if (j is! Map || j['prerelease'] != true || j['draft'] == true) continue;
       final tag = (j['tag_name'] ?? '').toString();
+      if (!a2rIsOwnUpdateTag(tag)) continue;
       String? apk;
       var size = 0;
       final assets = j['assets'];
@@ -14494,10 +14520,10 @@ class AppUpdate {
           if (a is! Map) continue;
           final name = (a['name'] ?? '').toString();
           final u = (a['browser_download_url'] ?? '').toString();
-          if (!name.toLowerCase().endsWith('.apk') || u.isEmpty) continue;
+          if (name != kUpdateApkName || u.isEmpty) continue;
           apk = u;
           size = a['size'] is int ? a['size'] as int : 0;
-          if (name == 'A2R.apk') break;
+          break;
         }
       }
       if (apk == null || !a2rIsNewer(tag, local, unknownLocalIsOld: true)) continue;
@@ -14516,7 +14542,7 @@ class AppUpdate {
   static Future<({bool ok, AppRelease? r})> fetchPreRelease() async {
     final c = _client();
     try {
-      final req = await c.getUrl(Uri.parse('https://api.github.com/repos/$kUpdateRepo/releases?per_page=30'));
+      final req = await c.getUrl(Uri.parse('https://api.github.com/repos/$kUpdateRepo/releases?per_page=100'));
       req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
       final res = await req.close().timeout(const Duration(seconds: 20));
       final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 20));
