@@ -4760,6 +4760,31 @@ String errText(Object e) {
 /// بايتات ByteData بالظبط (من غير ما نسحب باقي الـ buffer لو الـ view مش كل الـ buffer).
 Uint8List _bytesOf(ByteData bd) => bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
 
+/// بكسلات rawRgba ملزوقة صف صف من غير حشو: بعض الموبايلات بترجّع كل صف
+/// بحشو في آخره (stride أكبر من العرض×٤)، وقرايتها على إنها ملزوقة بتطلّع
+/// الصورة نويز بشرايط، والفحص بيعدّي لأن المتوقع اتحسب من نفس القراية الغلط.
+Uint8List _packedRgba(ByteData bd, int w, int h) {
+  final raw = _bytesOf(bd);
+  final row = w * 4;
+  if (w <= 0 || h <= 0 || raw.length == row * h) return raw;
+  final stride = raw.length ~/ h;
+  if (stride <= row) return raw;
+  final out = Uint8List(row * h);
+  for (var y = 0; y < h; y++) {
+    out.setRange(y * row, (y + 1) * row, raw, y * stride);
+  }
+  return out;
+}
+
+/// عرض الفك اللي يخلي أطول ضلع في الصورة <= [maxSide]، أو null لو هي أصلًا أصغر.
+/// صورة المشاركة أطول ضلع فيها ٤٠٩٦ بالكتير: اللي أطول من كده معاينة المشاركة
+/// في أندرويد/واتساب بتطلّعها نويز على موبايلات كتير حتى لو الملف سليم وبيتبعت.
+int? _capWidthForLongest(int w, int h, int maxSide) {
+  final longest = math.max(w, h);
+  if (w <= 0 || h <= 0 || longest <= maxSide) return null;
+  return math.max(1, (w * maxSide / longest).floor());
+}
+
 Future<ui.Image> _imageFromRgba(Uint8List rgba, int w, int h) {
   final c = Completer<ui.Image>();
   ui.decodeImageFromPixels(rgba, w, h, ui.PixelFormat.rgba8888, c.complete);
@@ -6313,7 +6338,7 @@ Future<Tag?> signatureStrip(double width) async {
     try {
       final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
       if (bd == null) return null;
-      final px = _bytesOf(bd);
+      final px = _packedRgba(bd, img.width, img.height);
       final iw = img.width, ih = img.height;
       // قص الفراغ الأبيض/الشفاف حوالين التوقيع نفسه
       var x0 = iw, y0 = ih, x1 = -1, y1 = -1;
@@ -6367,19 +6392,21 @@ Future<Tag?> signatureStrip(double width) async {
 /// أصغر، ومبيرجعش صورة مشوّشة أو من غير توقيع بصمت أبداً.
 Future<Uint8List> addSignatureStrip(Uint8List bytes, {int q = 95}) async {
   Object? lastErr;
-  for (final cap in <int?>[null, 2400, 1600]) {
+  final sz = await imageSize(bytes);
+  // الحد على أطول ضلع مش العرض: صفحة PDF الطويلة عرضها صغير وطولها آلاف،
+  // وحد العرض مكانش بيقلّل طولها فالمعاينة بتطلع نويز.
+  for (final maxSide in <int>[4096, 3200, 2400]) {
     ui.Image? img;
     var handedOff = false;
     try {
-      img = await decodeImage(bytes, maxWidth: cap);
-      if (cap != null && img.width < cap) {
-        // الصورة أصلاً أصغر من الحد ده: المحاولة دي هي هي اللي فشلت قبلها
+      img = await decodeImage(bytes, maxWidth: _capWidthForLongest(sz.w, sz.h, maxSide));
+      final strip = await signatureStrip(img.width.toDouble());
+      if (strip == null) throw Exception('تعذر رسم شريط التوقيع');
+      if (img.height + strip.h.ceil() > 4096 && maxSide > 2400) {
         img.dispose();
         img = null;
         continue;
       }
-      final strip = await signatureStrip(img.width.toDouble());
-      if (strip == null) throw Exception('تعذر رسم شريط التوقيع');
       handedOff = true; // _composeEncode بيقفل الصورة بنفسه
       return await _composeEncode(img, strip,
           ow: img.width,
@@ -6393,7 +6420,7 @@ Future<Uint8List> addSignatureStrip(Uint8List bytes, {int q = 95}) async {
           sourceBytes: bytes);
     } catch (e, st) {
       lastErr = e;
-      AppLog.e('addSignatureStrip cap=$cap', e, st);
+      AppLog.e('addSignatureStrip maxSide=$maxSide', e, st);
     } finally {
       if (!handedOff) img?.dispose();
     }
@@ -6666,7 +6693,7 @@ Future<double?> _jpegMeanLum(Uint8List jpg) async {
     final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
     img.dispose();
     if (bd == null) return null;
-    return _meanLum(bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes), w, h);
+    return _meanLum(_packedRgba(bd, w, h), w, h);
   } catch (e, st) {
     AppLog.e('_jpegMeanLum', e, st);
     return null;
@@ -6716,7 +6743,7 @@ Future<List<double>?> _imageThumb(Uint8List bytes) async {
     try {
       final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
       if (bd == null || img.width <= 0 || img.height <= 0) return null;
-      return _pixelsThumb(_bytesOf(bd), img.width, img.height);
+      return _pixelsThumb(_packedRgba(bd, img.width, img.height), img.width, img.height);
     } finally {
       img.dispose();
     }
@@ -6934,9 +6961,8 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     // مقارنة الناتج بالبكسلات المفكوكة هتعدّي لأن الاتنين نويز. فبنقارن
     // البكسلات المفكوكة بشكل الملف الأصلي نفسه، ولو مش هو بنفشل هنا
     // والمحاولة اللي بعدها بتفك بمقاس أصغر بدل ما نشارك نويز.
-    final decodedThumb = _pixelsThumb(
-        imgBd.buffer.asUint8List(imgBd.offsetInBytes, imgBd.lengthInBytes), iw, ih);
-    if (!_thumbMatches(await _imageThumb(sourceBytes), decodedThumb, maxMad: 55)) {
+    final decodedThumb = _pixelsThumb(_packedRgba(imgBd, iw, ih), iw, ih);
+    if (!_thumbMatches(await _imageThumb(sourceBytes), decodedThumb, maxMad: 40)) {
       throw Exception('فك الصورة طلع مشوّش');
     }
   }
@@ -6949,13 +6975,13 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     eh = eImg.height;
     final eBd = await eImg.toByteData(format: ui.ImageByteFormat.rawRgba);
     eImg.dispose();
-    if (eBd != null) extraPx = eBd.buffer.asUint8List(eBd.offsetInBytes, eBd.lengthInBytes);
+    if (eBd != null) extraPx = _packedRgba(eBd, ew, eh);
   }
   final args = <String, dynamic>{
-    'img': imgBd.buffer.asUint8List(imgBd.offsetInBytes, imgBd.lengthInBytes),
+    'img': _packedRgba(imgBd, iw, ih),
     'iw': iw,
     'ih': ih,
-    'tag': tagBd.buffer.asUint8List(tagBd.offsetInBytes, tagBd.lengthInBytes),
+    'tag': _packedRgba(tagBd, tw, th),
     'tw': tw,
     'th': th,
     'ow': ow,
@@ -6983,7 +7009,10 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     final got = await _jpegMeanLum(jpg);
     final want = r['lum'] as double;
     AppLog.i('$label bmp ${ow}x$oh ${jpg.length ~/ 1024}KB lum want=${want.toStringAsFixed(0)} got=${got?.toStringAsFixed(0)}');
+    final outSz = await imageSize(jpg);
     if (_isJpegHeader(jpg) &&
+        outSz.w == ow &&
+        outSz.h == oh &&
         got != null &&
         (got - want).abs() < 25 &&
         await _jpegMatchesThumb(jpg, expectedThumb)) return jpg;
@@ -7008,7 +7037,10 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     format: CompressFormat.jpeg,
   );
   final got = await _jpegMeanLum(jpg);
+  final outSz = await imageSize(jpg);
   if (_isJpegHeader(jpg) &&
+      outSz.w == ow &&
+      outSz.h == oh &&
       got != null &&
       (got - want).abs() < 25 &&
       await _jpegMatchesThumb(jpg, expectedThumb)) return jpg;
@@ -7907,21 +7939,26 @@ Future<Uint8List> composeReceiptImage(String path, Session s,
   Object? lastErr;
   // بالمقاس الكامل الأول زي ما هو، ولو فك الصورة أو تركيبها طلع مشوّش
   // (نويز) بنعيد بمقاس أصغر بدل ما نشارك صورة بايظة أو نفشل على طول.
-  for (final cap in <int?>[sz.w > maxSide ? maxSide : null, 2400, 1600]) {
+  // الحد على أطول ضلع (٤٠٩٦) مش العرض بس: صفحة PDF الطويلة كانت بتتشارك
+  // بطول آلاف فمعاينة المشاركة تطلع نويز حتى لو الصورة اتبعتت. الأصل والـPDF
+  // زي ما هما، ده مقاس صورة المشاركة بس، ولو فشلت بنصغّر أكتر.
+  for (final sideCap in <int>[4096, 3200, 2400]) {
     ui.Image? img;
     var handedOff = false;
     try {
-      img = await decodeImage(src, maxWidth: cap);
-      if (cap != null && img.width < cap) {
-        img.dispose();
-        img = null;
-        continue;
-      }
+      final capW = _capWidthForLongest(sz.w, sz.h, sideCap);
+      img = await decodeImage(src,
+          maxWidth: capW == null && sz.w > maxSide ? maxSide : capW);
       final iw = img.width, ih = img.height;
       final tag = await receiptTag(iw.toDouble(), s, page: page, pages: pages);
       final pad = iw * kBandPad;
       final band = (tag.h + pad * 2).ceil();
       final oh = ih + band; // التوقيع جوه الورقة تحت على اليمين في الجزء الفاضي
+      if (oh > 4096 && sideCap > 2400) {
+        img.dispose();
+        img = null;
+        continue;
+      }
       handedOff = true; // _composeEncode بيقفل الصورة بنفسه
       final jpg = await _composeEncode(img, tag,
           ow: iw,
@@ -7937,7 +7974,7 @@ Future<Uint8List> composeReceiptImage(String path, Session s,
       return jpg;
     } catch (e, st) {
       lastErr = e;
-      AppLog.e('composeReceiptImage cap=$cap', e, st);
+      AppLog.e('composeReceiptImage sideCap=$sideCap', e, st);
     } finally {
       if (!handedOff) img?.dispose();
     }
