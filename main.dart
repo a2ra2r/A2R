@@ -6394,15 +6394,17 @@ Future<Uint8List> addSignatureStrip(Uint8List bytes, {int q = 95}) async {
   Object? lastErr;
   final sz = await imageSize(bytes);
   // الحد على أطول ضلع مش العرض: صفحة PDF الطويلة عرضها صغير وطولها آلاف،
-  // وحد العرض مكانش بيقلّل طولها فالمعاينة بتطلع نويز.
-  for (final maxSide in <int>[4096, 3200, 2400]) {
+  // وحد العرض مكانش بيقلّل طولها فالمعاينة بتطلع نويز. و٣٠٠٠ مش ٤٠٩٦:
+  // معاينة المشاركة على موبايلات كتير بتفك الصورة الطويلة فوق كده نويز
+  // حتى لو الملف سليم وبيتبعت (اتجرب ٤٠٩٦ وفضلت النويز).
+  for (final maxSide in <int>[3000, 2400, 1800]) {
     ui.Image? img;
     var handedOff = false;
     try {
       img = await decodeImage(bytes, maxWidth: _capWidthForLongest(sz.w, sz.h, maxSide));
       final strip = await signatureStrip(img.width.toDouble());
       if (strip == null) throw Exception('تعذر رسم شريط التوقيع');
-      if (img.height + strip.h.ceil() > 4096 && maxSide > 2400) {
+      if (img.height + strip.h.ceil() > 3200 && maxSide > 1800) {
         img.dispose();
         img = null;
         continue;
@@ -6415,7 +6417,11 @@ Future<Uint8List> addSignatureStrip(Uint8List bytes, {int q = 95}) async {
           iy: 0,
           tx: 0,
           ty: img.height,
-          q: q,
+          // جودة ٩٥/١٠٠ بتطلّع JPEG من غير تقليل ألوان (4:4:4)، ومعاينة
+          // المشاركة في أندرويد/واتساب بتفكها نويز في الصفحات الطويلة على
+          // موبايلات كتير، مع إن الصورة نفسها بتتبعت سليمة. ٨٥ بتخلي
+          // الترميز عادي (4:2:0) والأرقام بتفضل مقروءة.
+          q: math.min(q, 85),
           label: 'sigStrip',
           sourceBytes: bytes);
     } catch (e, st) {
@@ -7003,7 +7009,7 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
       r['bmp'] as Uint8List,
       minWidth: ow,
       minHeight: oh,
-      quality: q,
+      quality: math.min(q, 85), // ٨٥ بالكتير: فوق كده JPEG من غير تقليل ألوان ومعاينة المشاركة بتطلع نويز
       format: CompressFormat.jpeg,
     );
     final got = await _jpegMeanLum(jpg);
@@ -7033,7 +7039,7 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
     pngBd.buffer.asUint8List(pngBd.offsetInBytes, pngBd.lengthInBytes),
     minWidth: ow,
     minHeight: oh,
-    quality: q,
+    quality: math.min(q, 85), // ٨٥ بالكتير: فوق كده JPEG من غير تقليل ألوان ومعاينة المشاركة بتطلع نويز
     format: CompressFormat.jpeg,
   );
   final got = await _jpegMeanLum(jpg);
@@ -7939,10 +7945,11 @@ Future<Uint8List> composeReceiptImage(String path, Session s,
   Object? lastErr;
   // بالمقاس الكامل الأول زي ما هو، ولو فك الصورة أو تركيبها طلع مشوّش
   // (نويز) بنعيد بمقاس أصغر بدل ما نشارك صورة بايظة أو نفشل على طول.
-  // الحد على أطول ضلع (٤٠٩٦) مش العرض بس: صفحة PDF الطويلة كانت بتتشارك
-  // بطول آلاف فمعاينة المشاركة تطلع نويز حتى لو الصورة اتبعتت. الأصل والـPDF
-  // زي ما هما، ده مقاس صورة المشاركة بس، ولو فشلت بنصغّر أكتر.
-  for (final sideCap in <int>[4096, 3200, 2400]) {
+  // الحد على أطول ضلع (٣٠٠٠) مش العرض بس: صفحة PDF الطويلة كانت بتتشارك
+  // بطول آلاف فمعاينة المشاركة تطلع نويز حتى لو الصورة اتبعتت، و٤٠٩٦
+  // اتجربت وفضلت النويز على موبايل أحمد. الأصل والـPDF زي ما هما، ده
+  // مقاس صورة المشاركة بس، ولو فشلت بنصغّر أكتر.
+  for (final sideCap in <int>[3000, 2400, 1800]) {
     ui.Image? img;
     var handedOff = false;
     try {
@@ -7954,7 +7961,7 @@ Future<Uint8List> composeReceiptImage(String path, Session s,
       final pad = iw * kBandPad;
       final band = (tag.h + pad * 2).ceil();
       final oh = ih + band; // التوقيع جوه الورقة تحت على اليمين في الجزء الفاضي
-      if (oh > 4096 && sideCap > 2400) {
+      if (oh > 3200 && sideCap > 1800) {
         img.dispose();
         img = null;
         continue;
@@ -7967,7 +7974,9 @@ Future<Uint8List> composeReceiptImage(String path, Session s,
           iy: band,
           tx: ((iw - tag.w) / 2).round(),
           ty: pad.round(),
-          q: q,
+          // زي شريط التوقيع: جودة الإيصالات ١٠٠ بتطلّع JPEG من غير تقليل
+          // ألوان ومعاينة المشاركة بتفكها نويز، فصورة المشاركة ٨٥ بالكتير.
+          q: math.min(q, 85),
           label: 'receiptImg',
           sourceBytes: src);
       await logImageQuality('share-photo', jpg, profile: ImageQualityProfile.receipts);
