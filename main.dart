@@ -6769,25 +6769,45 @@ List<double> _expectedComposeThumb(Map<String, dynamic> a, int ow, int oh) {
     }
   }
 
+  double lumAt(int x, int y) {
+    final rgb = <double>[255, 255, 255];
+    final sx = x - ix, sy = y - iy;
+    if (sx >= 0 && sx < iw && sy >= 0 && sy < ih) {
+      final j = (sy * iw + sx) * 4;
+      rgb[0] = img[j].toDouble();
+      rgb[1] = img[j + 1].toDouble();
+      rgb[2] = img[j + 2].toDouble();
+    }
+    layer(rgb, a['tag2'] as Uint8List?, a['tw2'] as int, a['th2'] as int,
+        a['tx2'] as int, a['ty2'] as int, x, y);
+    layer(rgb, a['tag'] as Uint8List, a['tw'] as int, a['th'] as int,
+        a['tx'] as int, a['ty'] as int, x, y);
+    return (rgb[0] * 54 + rgb[1] * 183 + rgb[2] * 19) / 256;
+  }
+
+  // متوسط عينات الخلية كلها زي _pixelsThumb بالظبط، مش نقطة واحدة من
+  // نصها: النقطة ممكن تقع على حرف أسود والمتوسط رمادي فاتح، فالصورة
+  // الطويلة المليانة نص (صفحة إيصالات) كانت بتترفض وهي سليمة والمشاركة
+  // بتفشل خالص. المتوسط بيقارن شكل المنطقة زي تصغير الناتج بالظبط،
+  // والنويز لسه بيترفض لأن متوسطه رمادي في كل الخلايا.
   return [
     for (var ty = 0; ty < _thumbN; ty++)
       for (var tx = 0; tx < _thumbN; tx++)
         () {
-          final x = ((tx + 0.5) * ow / _thumbN).floor().clamp(0, ow - 1);
-          final y = ((ty + 0.5) * oh / _thumbN).floor().clamp(0, oh - 1);
-          final rgb = <double>[255, 255, 255];
-          final sx = x - ix, sy = y - iy;
-          if (sx >= 0 && sx < iw && sy >= 0 && sy < ih) {
-            final j = (sy * iw + sx) * 4;
-            rgb[0] = img[j].toDouble();
-            rgb[1] = img[j + 1].toDouble();
-            rgb[2] = img[j + 2].toDouble();
+          final x0 = (tx * ow / _thumbN).floor();
+          final x1 = math.max(x0 + 1, ((tx + 1) * ow / _thumbN).ceil());
+          final y0 = (ty * oh / _thumbN).floor();
+          final y1 = math.max(y0 + 1, ((ty + 1) * oh / _thumbN).ceil());
+          final sx = math.max(1, (x1 - x0) ~/ 8);
+          final sy = math.max(1, (y1 - y0) ~/ 8);
+          var sum = 0.0, cnt = 0;
+          for (var y = y0; y < y1 && y < oh; y += sy) {
+            for (var x = x0; x < x1 && x < ow; x += sx) {
+              sum += lumAt(x, y);
+              cnt++;
+            }
           }
-          layer(rgb, a['tag2'] as Uint8List?, a['tw2'] as int, a['th2'] as int,
-              a['tx2'] as int, a['ty2'] as int, x, y);
-          layer(rgb, a['tag'] as Uint8List, a['tw'] as int, a['th'] as int,
-              a['tx'] as int, a['ty'] as int, x, y);
-          return (rgb[0] * 54 + rgb[1] * 183 + rgb[2] * 19) / 256;
+          return cnt == 0 ? 255.0 : sum / cnt;
         }()
   ];
 }
