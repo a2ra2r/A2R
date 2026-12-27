@@ -8366,9 +8366,18 @@ Future<File> buildReceiptsPdf(Session s, List<String> receipts,
     onProgress?.call(receipts.length, receipts.length);
     final dir = await Store.outDir('Receipts');
     final suffix = compact ? '_compact' : '';
-    // R1: كل PDF بيتعمل في فولدر داخلي لوحده، فـ PDF جديد لنفس الوحدة في نفس اليوم مبيكتبش أبداً فوق
-    // PDF جلسة قديمة محفوظة في «ملفاتي». اسم الملف اللي بيتبعت زي ما هو بالظبط (POS2 بيتعرف من المحتوى).
-    final sub = Directory('${dir.path}/${DateTime.now().microsecondsSinceEpoch}');
+    // R1: كل PDF بيتعمل في فولدر لوحده باسم تاريخ اليوم والوقت
+    // (Receipts/2026-12-27/16-50-04)، فـ PDF جديد لنفس الوحدة في نفس
+    // اليوم مبيكتبش أبداً فوق PDF جلسة قديمة محفوظة في «ملفاتي».
+    // اسم الملف اللي بيتبعت زي ما هو بالظبط (POS2 بيتعرف من المحتوى).
+    final nowPdf = DateTime.now();
+    var sub = Directory(
+        '${dir.path}/${Store.dateName(nowPdf)}/${Store.timeName(nowPdf)}');
+    var subN = 2;
+    while (await sub.exists()) {
+      sub = Directory(
+          '${dir.path}/${Store.dateName(nowPdf)}/${Store.timeName(nowPdf)}_${subN++}');
+    }
     await sub.create(recursive: true);
     final file = File('${sub.path}/${s.pdfName}$suffix.pdf');
     await file.writeAsBytes(await doc.save(), flush: true);
@@ -8576,6 +8585,102 @@ class Store {
     return d;
   }
 
+  /// اسم فولدر بتاريخ اليوم: 2026-12-27
+  static String dateName(DateTime t) =>
+      '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
+
+  /// اسم فولدر بالوقت: 16-50-04
+  static String timeName(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}-${t.minute.toString().padLeft(2, '0')}-${t.second.toString().padLeft(2, '0')}';
+
+  /// بعد مسح/نقل ملف من A2R#A2R: الفولدرات الفرعية الفاضية (تاريخ/وقت
+  /// أو الرقم الطويل القديم) تتمسح هي كمان، فالمسح من التطبيق يبان في
+  /// الفولدر فعلاً وميفضلش فولدرات فاضية.
+  static Future<void> pruneEmptyPublicParents(String path) async {
+    try {
+      var dir = File(path).parent;
+      while (dir.path.startsWith('$publicRoot/') &&
+          !outKinds.any((k) => dir.path == '$publicRoot/$k')) {
+        if (!await dir.exists()) {
+          dir = dir.parent;
+          continue;
+        }
+        if (!await dir.list().isEmpty) return;
+        final parent = dir.parent;
+        await dir.delete();
+        dir = parent;
+      }
+    } catch (e, st) {
+      AppLog.e('pruneEmptyPublicParents', e, st);
+    }
+  }
+
+  /// الفولدرات القديمة اللي اسمها رقم طويل (Receipts وScanner) بتتنقل
+  /// لفولدرات بتاريخ اليوم والوقت، وكل المسارات المحفوظة بتتحدث.
+  /// بتشتغل عند فتح التطبيق، واللي اتنقل خلاص مش هيتلمس تاني.
+  static Future<void> migrateDateFolders() async {
+    if (!await publicWritable()) return;
+    final p = await _p;
+    final map = <String, String>{};
+    for (final kind in ['Receipts', 'Scanner']) {
+      final root = Directory('$publicRoot/$kind');
+      if (!await root.exists()) continue;
+      await for (final e in root.list()) {
+        if (e is! Directory) continue;
+        final name = e.path.split('/').last;
+        if (!RegExp(r'^\d{15,}$').hasMatch(name)) continue;
+        final us = int.tryParse(name);
+        if (us == null) continue;
+        final t = DateTime.fromMicrosecondsSinceEpoch(us);
+        final leaf = kind == 'Scanner'
+            ? '${timeName(t)}-${name.substring(name.length - 4)}'
+            : timeName(t);
+        var dest = '$publicRoot/$kind/${dateName(t)}/$leaf';
+        var n = 2;
+        while (await Directory(dest).exists() || await File(dest).exists()) {
+          dest = '$publicRoot/$kind/${dateName(t)}/${leaf}_${n++}';
+        }
+        try {
+          if (await e.list().isEmpty) {
+            await e.delete();
+            continue;
+          }
+          await Directory(dest).parent.create(recursive: true);
+          await e.rename(dest);
+          map[e.path] = dest;
+        } catch (err, st) {
+          AppLog.e('migrateDateFolders', err, st);
+        }
+      }
+    }
+    if (map.isEmpty) return;
+    String fix(String v) {
+      var out = v;
+      for (final o in map.keys) {
+        out = out.replaceAll(o, map[o]!);
+      }
+      return out;
+    }
+
+    for (final k in p.getKeys().toList()) {
+      final v = p.get(k);
+      final nk = fix(k);
+      if (v is String && fix(v) != v) {
+        if (nk != k) await p.remove(k);
+        await p.setString(nk, fix(v));
+      } else if (v is List<String> && v.any((x) => fix(x) != x)) {
+        if (nk != k) await p.remove(k);
+        await p.setStringList(nk, [for (final x in v) fix(x)]);
+      } else if (nk != k) {
+        await p.remove(k);
+        if (v is bool) await p.setBool(nk, v);
+        if (v is int) await p.setInt(nk, v);
+        if (v is double) await p.setDouble(nk, v);
+      }
+    }
+    AppLog.i('migrateDateFolders moved=${map.length}');
+  }
+
   /// نقل ملفات الشغل القديمة من مجلد التطبيق الداخلي لـ A2R#A2R
   /// وتحديث كل المسارات المحفوظة. بتشتغل عند فتح التطبيق بس (قبل أي
   /// شغل) عشان مفيش مسار في الذاكرة يبوظ، ومرة واحدة بعد نجاحها.
@@ -8714,6 +8819,7 @@ class Store {
       if (kept != null && kept.remove(path)) await p.setStringList('kept', kept);
       final arch = p.getStringList('archive');
       if (arch != null && arch.remove(path)) await p.setStringList('archive', arch);
+      await pruneEmptyPublicParents(path);
     } catch (e, st) {
       AppLog.e('del', e, st);
     }
@@ -9101,6 +9207,7 @@ class Store {
     final pre = p.getInt('rcSentAt') != null ? 'sent' : 'pdf';
     final dst = '$dir/${pre}_${DateTime.now().millisecondsSinceEpoch}_$base';
     await f.rename(dst);
+    await pruneEmptyPublicParents(path);
     final arch = p.getStringList('archive') ?? [];
     arch.add(dst);
     await p.setStringList('archive', arch);
@@ -9937,6 +10044,46 @@ class Store {
       AppLog.i('cleanup: rescue mode, $n files kept in archive, nothing deleted');
       return;
     }
+    // ملفات الشغل اللي اتعملت في A2R#A2R ومبقتش تابعة لأي حاجة في
+    // التطبيق (PDF معاينة/مشاركة/ضغط، أو بقايا بعد مسح كل الملفات من
+    // «ملفاتي»): بتروح السلة هي كمان، فمسح الملفات من التطبيق يفضّي
+    // الفولدر فعلاً. أي مسار محفوظ في الإعدادات بيتحمي، وملفات
+    // الموظف اللي حطها بإيده بأسماء مش بتاعة التطبيق مش بتتلمس.
+    if (!rescue && working == 0 && await publicWritable()) {
+      for (final k in p0.getKeys()) {
+        final v = p0.get(k);
+        if (v is String && v.startsWith('$publicRoot/')) keep.add(v);
+        if (v is List<String>) {
+          keep.addAll(v.where((x) => x.startsWith('$publicRoot/')));
+        }
+      }
+      keep.addAll((p0.getStringList('kept') ?? []));
+      final appFile = RegExp(
+          r'^(batch_|system_|r_|scan_|opened_|idcard_|idf_|capture_|ingest_)');
+      for (final kind in outKinds) {
+        final root = Directory('$publicRoot/$kind');
+        if (!await root.exists()) continue;
+        await for (final e in root.list(recursive: true)) {
+          if (working > 0) return;
+          if (e is! File || keep.contains(e.path)) continue;
+          final rel = e.path.substring(root.path.length + 1);
+          final name = rel.split('/').last.toLowerCase();
+          final inSub = rel.contains('/');
+          final isApp = (kind == 'Receipts' && inSub && name.endsWith('.pdf')) ||
+              appFile.hasMatch(name);
+          if (!isApp) continue;
+          try {
+            if (DateTime.now().difference(e.lastModifiedSync()) <
+                const Duration(minutes: 2)) {
+              continue;
+            }
+          } catch (_) {
+            continue;
+          }
+          orphans.add(e.path);
+        }
+      }
+    }
     if (orphans.isEmpty || working > 0) return;
     // الملفات اللي ملهاش صاحب بتروح السلة (٧ أيام) بدل المسح على طول
     await Trash.run('auto', 'ملفات اتنضّفت تلقائي', null, () async {
@@ -9970,6 +10117,7 @@ class TrashSink {
       final t = '${dir.path}/${files.length}_${src.split('/').last}';
       await Trash.moveFile(src, t);
       files.add({'o': src, 't': t});
+      await Store.pruneEmptyPublicParents(src);
     }
     final p = await SharedPreferences.getInstance();
     final kept = p.getStringList('kept');
@@ -13225,6 +13373,7 @@ Future<void> main() async {
   await Store.dir(); // تثبيت مسار المجلد الداخلي (الأصول/المؤقتات)
   try {
     await Store.migratePublic();
+    await Store.migrateDateFolders();
   } catch (e, st) {
     AppLog.e('main.migratePublic', e, st);
   }
@@ -13465,6 +13614,7 @@ class _LoginScreenState extends State<LoginScreen> {
     if (ok != true || !mounted) return;
     if (await Store.requestPublicAccess()) {
       await Store.migratePublic();
+      await Store.migrateDateFolders();
       if (mounted) snack(context, 'الملفات هتتحفظ في مجلد A2R#A2R');
     } else if (mounted) {
       snack(context,
@@ -27946,7 +28096,17 @@ class ScanDocs {
   }
 
   static Future<Directory> folder(String id, {bool create = true}) async {
-    final d = Directory('${(await Store.outDir('Scanner')).path}/$id');
+    final root = (await Store.outDir('Scanner')).path;
+    // فولدر المستند باسم تاريخ اليوم والوقت (من رقم المستند نفسه،
+    // فالمسار ثابت وبيتلاقى في أي يوم)، والقديم برقمه الطويل لسه شغال
+    final us = int.tryParse(id);
+    final d = (us != null && id.length >= 15)
+        ? Directory(
+            '$root/${Store.dateName(DateTime.fromMicrosecondsSinceEpoch(us))}/${Store.timeName(DateTime.fromMicrosecondsSinceEpoch(us))}-${id.substring(id.length - 4)}')
+        : Directory('$root/$id');
+    if (!await d.exists() && await Directory('$root/$id').exists()) {
+      return Directory('$root/$id');
+    }
     if (create && !await d.exists()) await d.create(recursive: true);
     return d;
   }
