@@ -8027,12 +8027,281 @@ Future<Uint8List> pdfPageJpeg(Uint8List bytes) async {
   }
 }
 
+
+// ───────── قراية أولية جوه PDF إيصالات الدفع (لـPOS2) ─────────
+// A2R بيقرا صفحة الإيصالات مرة واحدة وقت عمل الـPDF وبيكتب النتيجة في
+// بيانات الـPDF الداخلية (Keywords): مكان كل إيصال وترتيبه والمبلغ ورقم
+// الكارت زي المطبوع أول6 وآخر4 ورقم الإيصال والوقت. POS2 بيقراها
+// ويقارنها بقرايته من الصورة، والاختلاف «محتاج مراجعة» مش «تمام».
+// لو القراية فشلت الـPDF بيطلع زي ما هو من غير بيانات.
+final _rcMetaCache = <String, List<Map<String, Object?>>>{};
+
+String _rcConfuse(String s) => s
+    .replaceAll(RegExp(r'[Oo]'), '0')
+    .replaceAll(RegExp(r'[lI|]'), '1')
+    .replaceAll('S', '5')
+    .replaceAll('B', '8');
+
+String _rcNormDigits(String s) {
+  const ar = '٠١٢٣٤٥٦٧٨٩';
+  var o = s;
+  for (var i = 0; i < 10; i++) {
+    o = o.replaceAll(ar[i], '$i');
+  }
+  return o;
+}
+
+String _rcCardIn(String text) {
+  final raw = _rcNormDigits(text);
+  if (RegExp(r'202\d[-/]\d|\d{1,2}[-/]\d{1,2}[-/]20\d{2}').hasMatch(raw)) {
+    return '';
+  }
+  final m = RegExp(
+    r'(?<!\d)((?:[456]\d{5}|2[2-7]\d{4}))\s*[\*xX•·°#=\-_,~:;+.]{2,12}\s*(\d{4})(?!\d)',
+  ).firstMatch(_rcConfuse(raw));
+  return m == null ? '' : '${m.group(1)}******${m.group(2)}';
+}
+
+double? _rcAmountIn(String t) {
+  final m = RegExp(r'(\d{1,3}(?:[,\s]\d{3})*(?:\.\d{2})|\d+\.\d{2})')
+      .firstMatch(_rcConfuse(_rcNormDigits(t)).replaceAll(',', ''));
+  if (m == null) return null;
+  final v = double.tryParse(m.group(1)!.replaceAll(' ', ''));
+  return (v == null || v < 1 || v > 1000000) ? null : v;
+}
+
+List<double> _rcClusters(List<double> vals, double tol) {
+  if (vals.isEmpty) return const [];
+  final v = [...vals]..sort();
+  final out = <double>[];
+  var sum = v.first, n = 1;
+  for (var i = 1; i < v.length; i++) {
+    if (v[i] - v[i - 1] > tol) {
+      out.add(sum / n);
+      sum = v[i];
+      n = 1;
+    } else {
+      sum += v[i];
+      n++;
+    }
+  }
+  out.add(sum / n);
+  return out;
+}
+
+int _rcBand(double v, List<double> centers) {
+  var best = 0;
+  var bd = double.infinity;
+  for (var i = 0; i < centers.length; i++) {
+    final d = (v - centers[i]).abs();
+    if (d < bd) {
+      bd = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+Future<List<Map<String, Object?>>> _rcPageMeta(String path, int page) async {
+  try {
+    final f = File(path);
+    final st = await f.stat();
+    final key = '$path|${st.size}|${st.modified.millisecondsSinceEpoch}';
+    final hit = _rcMetaCache[key];
+    if (hit != null) {
+      return [
+        for (final e in hit) {...e, 'p': page},
+      ];
+    }
+    final lines = await _ocrLinesOf(path)
+        .timeout(const Duration(seconds: 20), onTimeout: () => []);
+    final anchors = [
+      for (final l in lines)
+        if (_rcCardIn(l.text).isNotEmpty) l,
+    ];
+    if (anchors.isEmpty) return const [];
+    final heights = [for (final l in lines) l.boundingBox.height]..sort();
+    final lh = heights.isEmpty ? 20.0 : heights[heights.length ~/ 2];
+    final rows = _rcClusters(
+        [for (final l in anchors) l.boundingBox.center.dy], lh * 3);
+    final cols = _rcClusters(
+        [for (final l in anchors) l.boundingBox.center.dx], lh * 6);
+    final cells = <String, List<mlt.TextLine>>{};
+    for (final l in lines) {
+      final r = _rcBand(l.boundingBox.center.dy, rows);
+      final c = _rcBand(l.boundingBox.center.dx, cols);
+      cells.putIfAbsent('$r:$c', () => []).add(l);
+    }
+    final out = <Map<String, Object?>>[];
+    var seq = 0;
+    for (var r = 0; r < rows.length; r++) {
+      for (var c = 0; c < cols.length; c++) {
+        final cell = cells['$r:$c'];
+        if (cell == null) continue;
+        cell.sort((a, b) =>
+            a.boundingBox.center.dy.compareTo(b.boundingBox.center.dy));
+        var card = '';
+        double? cardCy;
+        for (final l in cell) {
+          card = _rcCardIn(l.text);
+          if (card.isNotEmpty) {
+            cardCy = l.boundingBox.center.dy;
+            break;
+          }
+        }
+        if (card.isEmpty) continue;
+        seq++;
+        double? amount;
+        for (final l in cell) {
+          if (cardCy != null && l.boundingBox.center.dy <= cardCy) continue;
+          final t = l.text.toUpperCase();
+          if (t.contains('VERSION')) continue;
+          if (RegExp(r'E[CGQ6O0]P').hasMatch(_rcConfuse(t))) {
+            amount = _rcAmountIn(l.text);
+            if (amount != null) break;
+          }
+        }
+        if (amount == null) {
+          for (var i = 0; i < cell.length && amount == null; i++) {
+            if (!cell[i].text.toUpperCase().contains('AMOUNT')) continue;
+            for (final j in [i, i - 1, i + 1, i + 2]) {
+              if (j < 0 || j >= cell.length) continue;
+              if (cardCy != null &&
+                  cell[j].boundingBox.center.dy <= cardCy &&
+                  j != i) {
+                continue;
+              }
+              amount = _rcAmountIn(cell[j].text);
+              if (amount != null) break;
+            }
+          }
+        }
+        final all = cell.map((l) => l.text).join(' ');
+        var receiptNo = '';
+        final rrn = RegExp(r'(?<!\d)(63[4-9]\d{9})(?!\d)')
+            .firstMatch(_rcConfuse(all).replaceAll(' ', ''));
+        if (rrn != null) receiptNo = rrn.group(1)!.substring(6);
+        if (receiptNo.isEmpty) {
+          final m = RegExp(r'RECE[I1l]PT\D{0,10}([\dOlI]{4,7})',
+                  caseSensitive: false)
+              .firstMatch(_rcNormDigits(all));
+          if (m != null) {
+            final cand = _rcConfuse(m.group(1)!);
+            if (RegExp(r'^\d+$').hasMatch(cand)) {
+              receiptNo = cand.padLeft(6, '0');
+            }
+          }
+        }
+        var time = '';
+        final tm = RegExp(
+                r'T[I1l]ME\s*[:.;]?\s*([\dOlI]{1,2})\s*[:.; ]\s*([\dOlI]{2})',
+                caseSensitive: false)
+            .firstMatch(all);
+        if (tm != null) {
+          final hh = int.tryParse(_rcConfuse(tm.group(1)!)) ?? 99;
+          final mm = _rcConfuse(tm.group(2)!);
+          if (hh < 24 && (int.tryParse(mm) ?? 99) < 60) {
+            time = '${hh.toString().padLeft(2, '0')}:$mm';
+          }
+        }
+        var date = '';
+        final dm = RegExp(r'(20\d{2})[-/](\d{1,2})[-/](\d{1,2})')
+                .firstMatch(all) ??
+            RegExp(r'(\d{1,2})[-/](\d{1,2})[-/](20\d{2})').firstMatch(all);
+        if (dm != null) {
+          final y = dm.group(1)!.length == 4 ? dm.group(1)! : dm.group(3)!;
+          final mo = int.parse(dm.group(2)!);
+          final dy =
+              int.parse(dm.group(1)!.length == 4 ? dm.group(3)! : dm.group(1)!);
+          if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+            date =
+                '$y-${mo.toString().padLeft(2, '0')}-${dy.toString().padLeft(2, '0')}';
+          }
+        }
+        final fpSrc = (amount != null && receiptNo.isNotEmpty)
+            ? '$card|${amount.toStringAsFixed(2)}|$receiptNo|$time|$date'
+            : '';
+        out.add({
+          'p': page,
+          'r': r,
+          'c': c,
+          's': seq,
+          'card': card,
+          if (amount != null) 'amt': amount,
+          if (receiptNo.isNotEmpty) 'no': receiptNo,
+          if (time.isNotEmpty) 'time': time,
+          if (date.isNotEmpty) 'date': date,
+          if (fpSrc.isNotEmpty) 'fp': _rcFingerprint(fpSrc),
+          'q': (amount != null && receiptNo.isNotEmpty && time.isNotEmpty)
+              ? 2
+              : (amount != null ? 1 : 0),
+        });
+      }
+    }
+    if (_rcMetaCache.length > 40) _rcMetaCache.clear();
+    _rcMetaCache[key] = out;
+    return out;
+  } catch (e, st) {
+    AppLog.e('rcMeta', e, st);
+    return const [];
+  }
+}
+
+
+String _rcFingerprint(String src) {
+  var h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (final b in utf8.encode(src)) {
+    h1 = ((h1 ^ b) * 0x01000193) & 0xffffffff;
+    h2 = ((h2 + b) * 0x85ebca6b) & 0xffffffff;
+    h2 ^= h2 >> 13;
+  }
+  return '${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
+}
+
+/// مفتاح رسائل عام عشان تنبيه الجودة يظهر من الخلفية من غير ما يوقف الموظف.
+final rcMessengerKey = GlobalKey<ScaffoldMessengerState>();
+
+/// فحص جودة في الخلفية بعد التصوير: بيقرا الصفحة ويسخّن كاش القراية
+/// الأولية (فالـPDF والإرسال ما يتأخروش)، ولو الصفحة ضعيفة بيظهر تنبيه
+/// بس — التصوير والحفظ والإرسال مش بيقفوا عليه أبدًا.
+void rcQualityCheckBackground(String path) {
+  unawaited(() async {
+    try {
+      final meta = await _rcPageMeta(path, 0);
+      final weak = meta.isEmpty ||
+          meta.where((e) => e['q'] == 0).length * 2 > meta.length;
+      if (!weak) return;
+      rcMessengerKey.currentState?.showSnackBar(const SnackBar(
+        content: Text('جودة صورة الإيصالات ضعيفة — لو تقدر صوّرها تاني أوضح'),
+        duration: Duration(seconds: 5),
+      ));
+    } catch (_) {}
+  }());
+}
+
+Future<String?> _rcPdfKeywords(List<String> receipts) async {
+  try {
+    final all = <Map<String, Object?>>[];
+    for (var i = 0; i < receipts.length; i++) {
+      all.addAll(await _rcPageMeta(receipts[i], i + 1));
+    }
+    if (all.isEmpty) return null;
+    final payload = base64Url
+        .encode(utf8.encode(jsonEncode({'v': 1, 'rc': all})))
+        .replaceAll('=', '');
+    return 'A2RRC1:$payload';
+  } catch (e, st) {
+    AppLog.e('rcPdfKeywords', e, st);
+    return null;
+  }
+}
+
 /// PDF الإيصالات: كل صفحة = جزء أبيض فيه الورقة + صورة الإيصال (بنفس الوضوح وحجم أقل، شوف pdfPageJpeg).
 Future<File> buildReceiptsPdf(Session s, List<String> receipts,
     {bool? forceCompact, void Function(int done, int total)? onProgress}) async {
   Store.working++;
   try {
-    final doc = pw.Document();
+    final doc = pw.Document(keywords: await _rcPdfKeywords(receipts));
     const pageW = 595.0;
     final pad = pageW * kBandPad;
     final compact = forceCompact ?? false;
@@ -8907,7 +9176,10 @@ class Store {
     return l.where((e) => File(e).existsSync()).toList();
   }
 
-  static Future<void> addToDraft(String path) => _draftLocked(() => _addToDraftRaw(path));
+  static Future<void> addToDraft(String path) async {
+    await _draftLocked(() => _addToDraftRaw(path));
+    rcQualityCheckBackground(path); // خلفية بس، مش بيوقف الموظف
+  }
 
   static Future<void> _addToDraftRaw(String path) async {
     final l = await draft();
@@ -13062,6 +13334,7 @@ class A2RApp extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedBuilder(
         animation: Listenable.merge([appThemeMode, appPalette, appPerfMode, appFontReady]),
         builder: (_, __) => MaterialApp(
+          scaffoldMessengerKey: rcMessengerKey,
           title: 'A2R',
           debugShowCheckedModeBanner: false,
           theme: _theme(Brightness.light),
