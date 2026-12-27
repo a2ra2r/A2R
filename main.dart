@@ -5680,9 +5680,9 @@ Uint8List? _takeHotBytes(String path) {
 }
 
 /// بينسخ المصدر لمجلد التطبيق الدائم ويضيفه للمحفوظات (مسح يدوي بس) لما التحويل يفشل.
-Future<void> _retainFailedCapture(String src) async {
+Future<void> _retainFailedCapture(String src, [String name = '']) async {
   try {
-    final dir = (await Store.dir()).path;
+    final dir = (await Store.outDir(Store.kindForName(name))).path;
     var keep = src;
     if (!src.startsWith(dir)) {
       final dot = src.lastIndexOf('.');
@@ -5783,11 +5783,11 @@ Future<String> persistImage(String src, String name,
   }
   if (bytes == null || !_isJpegHeader(bytes)) {
     // اللقطة متضيعش: بنحفظ المصدر في مجلد التطبيق (ويظهر تحت «ملفاتي») قبل ما نبلّغ بالفشل
-    await _retainFailedCapture(src);
+    await _retainFailedCapture(src, name);
     throw Exception('الصورة دي ماتحوّلتش لـ JPEG، الأصل اتحفظ تحت «ملفاتي». جرّب تاني أو افتحه من هناك');
   }
   await logImageQuality('ingest', bytes, profile: profile);
-  final f = File('${(await Store.dir()).path}/$name');
+  final f = File('${(await Store.outDir(Store.kindForName(name))).path}/$name');
   if (profile != null) await Store.setQualityProfile(f.path, profile);
   if (filter != ScanFilter.original) {
     // نسخة من غير فلتر عشان التعديل بعد كده يبقى ممكن يرجّع الأصلي (بدون flush لعدم تعطيل الواجهة)
@@ -7236,7 +7236,7 @@ Future<(String, BatchMergeLayout)> buildBatchComposite(List<String> parts, {doub
           quality: await Store.jpegQuality(profile: ImageQualityProfile.batch),
           format: CompressFormat.jpeg);
       if (!_isJpegHeader(jpg)) throw Exception('تعذر دمج الباتشات');
-      final f = File('${(await Store.dir()).path}/batch_${DateTime.now().microsecondsSinceEpoch}.jpg');
+      final f = File('${(await Store.outDir('Patches')).path}/batch_${DateTime.now().microsecondsSinceEpoch}.jpg');
       await f.writeAsBytes(jpg, flush: true);
       await Store.setQualityProfile(f.path, ImageQualityProfile.batch);
       await Store.setPosFor(f.path, TagPos(l.tagCx, l.tagCy, l.tagS));
@@ -7326,7 +7326,7 @@ Future<String> _writeSheetJpeg(Uint8List rgba, int w, int h,
       minWidth: w, minHeight: h, quality: 95, format: CompressFormat.jpeg);
   if (!_isJpegHeader(jpg)) throw Exception('تعذر حفظ الصورة بعد التعديل');
   final out = outPath ??
-      '${(await Store.dir()).path}/$prefix${DateTime.now().microsecondsSinceEpoch}.jpg';
+      '${(await Store.outDir(Store.kindForName(prefix))).path}/$prefix${DateTime.now().microsecondsSinceEpoch}.jpg';
   await File(out).writeAsBytes(jpg, flush: true);
   await Store.setQualityProfile(out, ImageQualityProfile.receipts);
   await FileImage(File(out)).evict();
@@ -8095,11 +8095,11 @@ Future<File> buildReceiptsPdf(Session s, List<String> receipts,
       await Future.delayed(Duration.zero); // نسيب الواجهة تتنفس على التليفونات الضعيفة
     }
     onProgress?.call(receipts.length, receipts.length);
-    final dir = await Store.dir();
+    final dir = await Store.outDir('Receipts');
     final suffix = compact ? '_compact' : '';
     // R1: كل PDF بيتعمل في فولدر داخلي لوحده، فـ PDF جديد لنفس الوحدة في نفس اليوم مبيكتبش أبداً فوق
     // PDF جلسة قديمة محفوظة في «ملفاتي». اسم الملف اللي بيتبعت زي ما هو بالظبط (POS2 بيتعرف من المحتوى).
-    final sub = Directory('${dir.path}/pdfs/${DateTime.now().microsecondsSinceEpoch}');
+    final sub = Directory('${dir.path}/${DateTime.now().microsecondsSinceEpoch}');
     await sub.create(recursive: true);
     final file = File('${sub.path}/${s.pdfName}$suffix.pdf');
     await file.writeAsBytes(await doc.save(), flush: true);
@@ -8238,11 +8238,179 @@ class Store {
   static int working = 0; // عدد العمليات الشغالة (بتمنع التنظيف أثناءها)
   static Future<SharedPreferences> get _p => SharedPreferences.getInstance();
 
+  static String? _privPath;
+
   static Future<Directory> dir() async {
     final base = await getApplicationDocumentsDirectory();
     final d = Directory('${base.path}/a2r');
     if (!await d.exists()) await d.create(recursive: true);
+    _privPath = d.path;
     return d;
+  }
+
+  /// مجلد الحفظ الظاهر الوحيد لملفات الشغل: A2R#A2R وجواه
+  /// Patches (باتشات) وReceipts (إيصالات الدفع) وScanner (سكنر).
+  /// مفيش ملف شغل بيتحفظ في مكان تاني؛ اللي يفضل في مجلد التطبيق
+  /// الداخلي مؤقتات بس (كاش التراجع/السلة/نسخ المشاركة/الأصل للتعديل).
+  static const publicRoot = '/storage/emulated/0/A2R#A2R';
+  static const outKinds = ['Patches', 'Receipts', 'Scanner'];
+
+  static String kindForName(String name) {
+    var n = name.split('/').last.toLowerCase();
+    if (n.startsWith('opened_')) {
+      final i = n.indexOf('_', 7);
+      if (i > 0) n = n.substring(i + 1);
+    }
+    if (n.startsWith('batch') || n.startsWith('system_') ||
+        RegExp(r'^\d+\.jpg$').hasMatch(n)) {
+      return 'Patches';
+    }
+    if (n.startsWith('scan')) return 'Scanner';
+    return 'Receipts';
+  }
+
+  static Future<bool> publicWritable() async {
+    try {
+      for (final k in outKinds) {
+        await Directory('$publicRoot/$k').create(recursive: true);
+      }
+      final probe = File('$publicRoot/.a2r_probe');
+      await probe.writeAsBytes(const [1], flush: true);
+      await probe.delete();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> requestPublicAccess() async {
+    if (await publicWritable()) return true;
+    try {
+      await Permission.manageExternalStorage.request();
+    } catch (_) {}
+    if (await publicWritable()) return true;
+    try {
+      await Permission.storage.request();
+    } catch (_) {}
+    return publicWritable();
+  }
+
+  /// مجلد قسم من أقسام A2R#A2R. لو الإذن مش موجود بنطلبه، ولو اترفض
+  /// بنوقف برسالة واضحة بدل ما نحفظ في مكان تاني.
+  static Future<Directory> outDir(String kind) async {
+    if (!await requestPublicAccess()) {
+      throw Exception(
+          'لازم تسمح بالوصول لكل الملفات عشان A2R يحفظ في مجلد A2R#A2R بس. مفيش ملف اتحفظ في مكان تاني');
+    }
+    final d = Directory('$publicRoot/$kind');
+    await d.create(recursive: true);
+    return d;
+  }
+
+  /// نقل ملفات الشغل القديمة من مجلد التطبيق الداخلي لـ A2R#A2R
+  /// وتحديث كل المسارات المحفوظة. بتشتغل عند فتح التطبيق بس (قبل أي
+  /// شغل) عشان مفيش مسار في الذاكرة يبوظ، ومرة واحدة بعد نجاحها.
+  static Future<void> migratePublic() async {
+    final p = await _p;
+    if (p.getBool('publicMig1') == true) return;
+    if (!await publicWritable()) return;
+    final priv = (await dir()).path;
+    final map = <String, String>{};
+    var failed = false;
+    Future<void> move(File f, String dest) async {
+      try {
+        var d = dest;
+        if (await File(d).exists()) {
+          final dot = d.lastIndexOf('.');
+          final stamp = DateTime.now().microsecondsSinceEpoch;
+          d = dot > d.lastIndexOf('/')
+              ? '${d.substring(0, dot)}_$stamp${d.substring(dot)}'
+              : '${d}_$stamp';
+        }
+        await Directory(d.substring(0, d.lastIndexOf('/')))
+            .create(recursive: true);
+        try {
+          await f.rename(d);
+        } catch (_) {
+          await f.copy(d);
+          if (await File(d).length() != await f.length()) {
+            throw Exception('copy size mismatch');
+          }
+          await f.delete();
+        }
+        map[f.path] = d;
+      } catch (e, st) {
+        failed = true;
+        AppLog.e('migratePublic', e, st);
+      }
+    }
+
+    final privDir = Directory(priv);
+    if (await privDir.exists()) {
+      final entries = await privDir.list(recursive: true).toList();
+      for (final e in entries) {
+        if (e is! File) continue;
+        final rel = e.path.substring(priv.length + 1);
+        final name = rel.split('/').last;
+        final low = name.toLowerCase();
+        if (rel.startsWith('.trash/') ||
+            rel.startsWith('undo_cache/') ||
+            rel.startsWith('lost/') ||
+            rel.startsWith('base/') ||
+            rel.startsWith('scandocs/_marks/') ||
+            rel.startsWith('pdf_pages_') ||
+            low.startsWith('wa_') ||
+            low.startsWith('extsave_') ||
+            low.startsWith('ocrboost_')) {
+          continue; // مؤقتات داخلية
+        }
+        if (low.endsWith('_base.jpg')) {
+          await move(e, '$priv/base/${rel.replaceAll('/', '_')}');
+          continue;
+        }
+        if (rel.startsWith('scandocs/')) {
+          await move(e, '$publicRoot/Scanner/${rel.substring(9)}');
+        } else if (rel.startsWith('pdfs/')) {
+          await move(e, '$publicRoot/Receipts/${rel.substring(5)}');
+        } else if (!rel.contains('/') &&
+            (low.endsWith('.jpg') ||
+                low.endsWith('.jpeg') ||
+                low.endsWith('.png') ||
+                low.endsWith('.pdf'))) {
+          await move(e, '$publicRoot/${kindForName(name)}/$name');
+        }
+      }
+    }
+    if (map.isNotEmpty) {
+      final olds = map.keys.toList()
+        ..sort((a, b) => b.length.compareTo(a.length));
+      String fix(String v) {
+        var out = v;
+        for (final o in olds) {
+          out = out.replaceAll(o, map[o]!);
+        }
+        return out;
+      }
+
+      for (final k in p.getKeys().toList()) {
+        final v = p.get(k);
+        final nk = fix(k);
+        if (v is String && fix(v) != v) {
+          if (nk != k) await p.remove(k);
+          await p.setString(nk, fix(v));
+        } else if (v is List<String> && v.any((x) => fix(x) != x)) {
+          if (nk != k) await p.remove(k);
+          await p.setStringList(nk, [for (final x in v) fix(x)]);
+        } else if (nk != k) {
+          await p.remove(k);
+          if (v is bool) await p.setBool(nk, v);
+          if (v is int) await p.setInt(nk, v);
+          if (v is double) await p.setDouble(nk, v);
+        }
+      }
+    }
+    if (!failed) await p.setBool('publicMig1', true);
+    AppLog.i('migratePublic moved=${map.length} failed=$failed');
   }
 
   static Future<void> del(String path) async {
@@ -8773,7 +8941,17 @@ class Store {
   }
 
   // --- نسخة الصورة الأصلية + إعدادات التعديل (تعديل غير مدمّر) ---
-  static String baseOf(String path) => path.replaceFirst(RegExp(r'\.jpg$'), '_base.jpg');
+  static String baseOf(String path) {
+    final base = path.replaceFirst(RegExp(r'\.jpg$'), '_base.jpg');
+    final priv = _privPath;
+    if (priv != null && path.startsWith('$publicRoot/')) {
+      final rel = base.substring(publicRoot.length + 1).replaceAll('/', '_');
+      final d = Directory('$priv/base');
+      if (!d.existsSync()) d.createSync(recursive: true);
+      return '${d.path}/$rel';
+    }
+    return base;
+  }
 
   /// صورة معلّم عليها "من غير ورقة". الصورة الجديدة دايماً بتبدأ بالورقة.
   static Future<bool> noTag(String path) async => (await _p).getBool('notag:$path') ?? false;
@@ -11629,7 +11807,7 @@ class _BatchInfoSheetState extends State<_BatchInfoSheet> {
       }
       if (x == null || !mounted) return;
       final dest =
-          '${(await Store.dir()).path}/system_${DateTime.now().microsecondsSinceEpoch}.jpg';
+          '${(await Store.outDir('Patches')).path}/system_${DateTime.now().microsecondsSinceEpoch}.jpg';
       await File(x.path).copy(dest);
       await Store.setSystemPhoto(dest);
       if (mounted) {
@@ -12066,7 +12244,7 @@ Future<bool> sendBatchFile(BuildContext context, Session s, String img, {BatchIn
   File out;
   try {
     final bytes = await composeBatch(img, s);
-    out = File('${(await Store.dir()).path}/${s.batchName}.jpg');
+    out = File('${(await Store.outDir('Patches')).path}/${s.batchName}.jpg');
     await out.writeAsBytes(bytes, flush: true);
   } finally {
     Store.working--;
@@ -12764,6 +12942,12 @@ Future<void> main() async {
   } catch (e, st) {
     AppLog.e('main', e, st);
   }
+  await Store.dir(); // تثبيت مسار المجلد الداخلي (الأصول/المؤقتات)
+  try {
+    await Store.migratePublic();
+  } catch (e, st) {
+    AppLog.e('main.migratePublic', e, st);
+  }
   await stashLostPick();
   String? resume;
   try {
@@ -12942,6 +13126,7 @@ class _LoginScreenState extends State<LoginScreen> {
       building = nz(p.getString('building'));
     });
     unawaited(_openFileDirect()); // البرنامج اتفتح على ملف: يدخل على طول
+    unawaited(_askPublicAccess());
     final rt = widget.resumeTarget;
     if (rt != null && _ready) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -12969,6 +13154,41 @@ class _LoginScreenState extends State<LoginScreen> {
             : target == 'scanner'
                 ? ScanDocScreen(session: s)
                 : ReceiptsScreen(session: s)));
+  }
+
+  bool _askedPublic = false;
+
+  /// ملفات الشغل بتتحفظ في مجلد A2R#A2R الظاهر بس (Patches/Receipts/
+  /// Scanner) عشان توصلوا لكل الملفات. أول فتح بعد التحديث بنشرح
+  /// ونطلب إذن الوصول لكل الملفات مرة واحدة، وبعدها القديم بيتنقل.
+  Future<void> _askPublicAccess() async {
+    if (_askedPublic || await Store.publicWritable()) return;
+    _askedPublic = true;
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('مجلد حفظ الملفات'),
+        content: const Text(
+            'ملفات A2R هتتحفظ في مجلد A2R#A2R بس، متقسمة Patches للباتشات وReceipts لإيصالات الدفع وScanner للسكنر، عشان توصلوا لكل الملفات.\nاسمح بالوصول لكل الملفات مرة واحدة والملفات القديمة هتتنقل هناك.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('بعدين')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('اسمح')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    if (await Store.requestPublicAccess()) {
+      await Store.migratePublic();
+      if (mounted) snack(context, 'الملفات هتتحفظ في مجلد A2R#A2R');
+    } else if (mounted) {
+      snack(context,
+          'من غير الإذن ده A2R مش هيقدر يحفظ في A2R#A2R، ومش هيحفظ في مكان تاني');
+    }
   }
 
   Future<void> _save() async {
@@ -14947,7 +15167,7 @@ class OpenedFiles {
       if (!await f.exists()) return;
       final base = path.split('/').last;
       final dst =
-          '${(await Store.dir()).path}/opened_${DateTime.now().microsecondsSinceEpoch}_$base';
+          '${(await Store.outDir(Store.kindForName(base))).path}/opened_${DateTime.now().microsecondsSinceEpoch}_$base';
       await f.copy(dst);
       await Store.archivePath(dst);
       await f.delete();
@@ -16401,7 +16621,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   Future<String> _copyForEdit(String path) async {
     final base = path.split('/').last;
     final dst =
-        '${(await Store.dir()).path}/opened_${DateTime.now().microsecondsSinceEpoch}_$base';
+        '${(await Store.outDir(Store.kindForName(base))).path}/opened_${DateTime.now().microsecondsSinceEpoch}_$base';
     await File(path).copy(dst);
     return dst;
   }
@@ -17252,7 +17472,7 @@ class _BatchInfoPanelState extends State<_BatchInfoPanel> {
       }
       if (x == null || !mounted) return;
       final dest =
-          '${(await Store.dir()).path}/system_${DateTime.now().microsecondsSinceEpoch}.jpg';
+          '${(await Store.outDir('Patches')).path}/system_${DateTime.now().microsecondsSinceEpoch}.jpg';
       await File(x.path).copy(dest);
       await Store.setSystemPhoto(dest);
       if (mounted) {
@@ -17886,7 +18106,7 @@ class _BatchScreenState extends State<BatchScreen> {
     final lostSys = await takeLostPick('system');
     if (lostSys != null) {
       try {
-        final dest = '${(await Store.dir()).path}/system_${DateTime.now().microsecondsSinceEpoch}.jpg';
+        final dest = '${(await Store.outDir('Patches')).path}/system_${DateTime.now().microsecondsSinceEpoch}.jpg';
         await File(lostSys).copy(dest);
         await Store.setSystemPhoto(dest);
         if (mounted) snack(context, 'صورة السيستم رجعت بعد ما التطبيق اتقفل');
@@ -20543,7 +20763,10 @@ Future<String> renderEditedPage(String path, String prefix, EditParams e,
       quality: await Store.jpegQuality(profile: profile),
       format: CompressFormat.jpeg,
     );
-    final dir = (await Store.dir()).path;
+    final dir = (await Store.outDir(prefix == 'ingest_'
+            ? Store.kindForName(path.split('/').last)
+            : Store.kindForName(prefix)))
+        .path;
     final nf = File('$dir/$prefix${DateTime.now().microsecondsSinceEpoch}.jpg');
     await nf.writeAsBytes(jpg);
     await logImageQuality('edited', jpg, profile: profile);
@@ -25256,7 +25479,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     String? tmp;
     try {
       final bytes = await composeIdCard(front.first, back.first);
-      final d = await Store.dir();
+      final d = await Store.outDir('Receipts');
       tmp = '${d.path}/idcard_${DateTime.now().microsecondsSinceEpoch}.png';
       await File(tmp).writeAsBytes(bytes, flush: true);
       if (!mounted) return;
@@ -27437,7 +27660,7 @@ class ScanDocs {
   }
 
   static Future<Directory> folder(String id, {bool create = true}) async {
-    final d = Directory('${(await Store.dir()).path}/scandocs/$id');
+    final d = Directory('${(await Store.outDir('Scanner')).path}/$id');
     if (create && !await d.exists()) await d.create(recursive: true);
     return d;
   }
@@ -30465,7 +30688,7 @@ Future<File> buildScanPdf(ScanDoc d,
 /// بطاقة: صورة واحدة فيها الوش فوق والضهر تحت بنفس العرض. صفحة عليها توقيع: نسخة مؤقتة بالتوقيع.
 /// الصفحات من غير علامات وفي «الأصل»: الملف نفسه من غير أي إعادة ضغط.
 Future<List<String>> buildScanJpgs(ScanDoc d, {bool balanced = true}) async {
-  final tmp = Directory('${(await getTemporaryDirectory()).path}/scan_share_${DateTime.now().millisecondsSinceEpoch}');
+  final tmp = Directory('${(await ScanDocs.folder(d.id)).path}/export_${DateTime.now().millisecondsSinceEpoch}');
   await tmp.create(recursive: true);
   final name = scanSafeName(d.name);
   if (d.isCard && d.pages.length == 2) {
