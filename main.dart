@@ -9062,6 +9062,14 @@ class Store {
     await p.setStringList('archive', arch);
   }
 
+  /// باتش إضافي اتضاف: صورة السيستم الحالية مبقتش بتاعة مجموع الباتشات،
+  /// بتروح الأرشيف (مش بتتمسح واللي اتبعت قبل كده مش بيتلمس) ولازم تتصوّر تاني قبل الإرسال.
+  static Future<void> clearSystemPhotoForExtraBatch() async {
+    final p = await _p;
+    await _clearSystemPhoto(p, archive: true);
+    await p.remove('sysTidWarn');
+  }
+
   static Future<void> _clearSystemPhoto(SharedPreferences p, {bool archive = false}) async {
     final old = p.getString('systemImg');
     if (old != null) {
@@ -17798,6 +17806,18 @@ class _BatchInfoPanelState extends State<_BatchInfoPanel> {
     }
   }
 
+  /// مزامنة صورة السيستم بس من الإعدادات (بعد إضافة باتش إضافي اتشالت
+  /// الصورة القديمة): الخانات والأرقام المكتوبة زي ما هي.
+  Future<void> reloadSystemPhoto() async {
+    final sys = await Store.systemPhoto();
+    if (!mounted) return;
+    setState(() {
+      sysImg = sys;
+      if (sys == null) sysWarn = null;
+    });
+    widget.sysReady.value = sys != null;
+  }
+
   /// بعد تراجع/إعادة: الخانات وصورة السيستم يرجعوا للي في الإعدادات
   /// بالظبط (والحفظ المؤجل بيتلغي عشان ميكتبش فوق الحالة المرجوعة).
   Future<void> reloadFromPrefs() async {
@@ -18835,6 +18855,17 @@ class _BatchScreenState extends State<BatchScreen> {
   Future<void> _addPartPath(String np) async {
     final base = parts.length >= 2 ? List.of(parts) : <String>[img!];
     final ok = await _applyParts([...base, np]);
+    if (ok) {
+      // باتش إضافي اتضاف (قبل الإرسال أو بعده وإعادة فتحه): مجموع الباتشات
+      // اتغيّر، فصورة السيستم القديمة مبقتش مطابقة ولازم تتصوّر تاني قبل
+      // أي إرسال. القديمة بتروح الأرشيف، واللي اتبعت قبل كده مش بيتلمس.
+      final hadSys = await Store.systemPhoto() != null;
+      await Store.clearSystemPhotoForExtraBatch();
+      await _panelKey.currentState?.reloadSystemPhoto();
+      if (hadSys && mounted) {
+        snack(context, 'اتضاف باتش إضافي: صوّر السيستم تاني قبل الإرسال');
+      }
+    }
     if (ok && mounted) {
       unawaited(qualityWarning(np).then((w) {
         if (w != null && mounted) snack(context, 'الباتش ${parts.length}: $w');
