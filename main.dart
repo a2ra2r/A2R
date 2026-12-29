@@ -9206,7 +9206,10 @@ class Store {
     final base = path.split('/').last;
     final pre = p.getInt('rcSentAt') != null ? 'sent' : 'pdf';
     final dst = '$dir/${pre}_${DateTime.now().millisecondsSinceEpoch}_$base';
-    await f.rename(dst);
+    // الـPDF القديم في التخزين الخارجي والأرشيف جوه التطبيق: rename
+    // بين مكانين مختلفين بيقع بـ Cross-device link، فالنقل بينسخ
+    // ويتأكد من الحجم وبعدها يمسح الأصل لو rename مانفعش.
+    await Trash.moveFile(path, dst);
     await pruneEmptyPublicParents(path);
     final arch = p.getStringList('archive') ?? [];
     arch.add(dst);
