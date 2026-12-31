@@ -15524,6 +15524,711 @@ class AppUpdate {
 //  صفحات الملف تظهر زي ما هي بالظبط من غير إضافة عليها، والإضافة على
 //  الصفحة الجديدة اللي الموظف يضيفها بس.
 // =====================================================================
+// >>> PDFMERGE — دمج ملفات PDF في ملف واحد بصفحاتها زي ما هي بالظبط
+// (من غير تحويل لصور): بننسخ كائنات كل ملف ونعيد ترقيمها ونبني شجرة
+// صفحات جديدة بترتيب الاختيار. ملف محمي بكلمة سر أو تالف بيوقف الدمج
+// باسمه، والأصول ما بتتلمسش، ومفيش ناتج ناقص بيتحفظ.
+
+class PdfMergeError implements Exception {
+  final String fileName;
+  final String reason;
+  const PdfMergeError(this.fileName, this.reason);
+  @override
+  String toString() => 'الملف «$fileName» $reason، فالدمج وقف ومفيش ملف اتحفظ';
+}
+
+class _PdfRef {
+  final int num;
+  final int gen;
+  const _PdfRef(this.num, this.gen);
+  @override
+  bool operator ==(Object o) => o is _PdfRef && o.num == num && o.gen == gen;
+  @override
+  int get hashCode => num * 100000 + gen;
+}
+
+class _PdfName {
+  final String v;
+  const _PdfName(this.v);
+}
+
+class _PdfStr {
+  final List<int> bytes;
+  const _PdfStr(this.bytes);
+}
+
+class _PdfObj {
+  final Object? value;
+  final List<int>? stream;
+  const _PdfObj(this.value, [this.stream]);
+}
+
+class _PdfDoc {
+  final String name;
+  final List<int> b;
+  final Map<_PdfRef, _PdfObj> objs = {};
+  final Map<_PdfRef, int> offsets = {}; // مكان الكائن في الملف (للكتابة المؤجلة)
+  final Map<_PdfRef, _PdfRef> compressedIn = {}; // كائن جوه ObjStm
+  _PdfRef? root;
+  bool encrypted = false;
+  _PdfDoc(this.name, this.b);
+
+  PdfMergeError err(String r) => PdfMergeError(name, r);
+}
+
+bool _isWs(int c) => c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32;
+bool _isDelim(int c) =>
+    _isWs(c) || '()<>[]{}/%'.codeUnits.contains(c);
+
+class _PdfParser {
+  final _PdfDoc doc;
+  int p;
+  _PdfParser(this.doc, this.p);
+  List<int> get b => doc.b;
+
+  void ws() {
+    while (p < b.length) {
+      final c = b[p];
+      if (_isWs(c)) {
+        p++;
+      } else if (c == 37) {
+        // تعليق لآخر السطر
+        while (p < b.length && b[p] != 10 && b[p] != 13) p++;
+      } else {
+        break;
+      }
+    }
+  }
+
+  bool eat(String s) {
+    ws();
+    if (p + s.length <= b.length &&
+        String.fromCharCodes(b.sublist(p, p + s.length)) == s) {
+      p += s.length;
+      return true;
+    }
+    return false;
+  }
+
+  String word() {
+    ws();
+    final st = p;
+    while (p < b.length && !_isDelim(b[p])) p++;
+    return String.fromCharCodes(b.sublist(st, p));
+  }
+
+  Object? value() {
+    ws();
+    if (p >= b.length) throw doc.err('تالف أو ناقص');
+    final c = b[p];
+    if (c == 60 && p + 1 < b.length && b[p + 1] == 60) {
+      p += 2;
+      final d = <String, Object?>{};
+      while (true) {
+        ws();
+        if (p + 1 < b.length && b[p] == 62 && b[p + 1] == 62) {
+          p += 2;
+          break;
+        }
+        final k = value();
+        if (k is! _PdfName) throw doc.err('تالف أو ناقص');
+        d[k.v] = value();
+      }
+      return d;
+    }
+    if (c == 91) {
+      p++;
+      final a = <Object?>[];
+      while (true) {
+        ws();
+        if (p < b.length && b[p] == 93) {
+          p++;
+          break;
+        }
+        a.add(value());
+      }
+      return a;
+    }
+    if (c == 47) {
+      p++;
+      final st = p;
+      while (p < b.length && !_isDelim(b[p])) p++;
+      var s = String.fromCharCodes(b.sublist(st, p));
+      s = s.replaceAllMapped(RegExp(r'#([0-9A-Fa-f]{2})'),
+          (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)));
+      return _PdfName(s);
+    }
+    if (c == 40) {
+      p++;
+      final out = <int>[];
+      var depth = 1;
+      while (p < b.length && depth > 0) {
+        final ch = b[p++];
+        if (ch == 92) {
+          if (p >= b.length) break;
+          final e = b[p++];
+          if (e == 110) {
+            out.add(10);
+          } else if (e == 114) {
+            out.add(13);
+          } else if (e == 116) {
+            out.add(9);
+          } else if (e == 98) {
+            out.add(8);
+          } else if (e == 102) {
+            out.add(12);
+          } else if (e == 40 || e == 41 || e == 92) {
+            out.add(e);
+          } else if (e >= 48 && e <= 55) {
+            var v = e - 48;
+            for (var i = 0; i < 2 && p < b.length && b[p] >= 48 && b[p] <= 55; i++) {
+              v = v * 8 + (b[p++] - 48);
+            }
+            out.add(v & 0xff);
+          } else if (e == 13) {
+            if (p < b.length && b[p] == 10) p++;
+          } else if (e == 10) {
+            // سطر مكمل
+          } else {
+            out.add(e);
+          }
+        } else if (ch == 40) {
+          depth++;
+          out.add(ch);
+        } else if (ch == 41) {
+          depth--;
+          if (depth > 0) out.add(ch);
+        } else {
+          out.add(ch);
+        }
+      }
+      return _PdfStr(out);
+    }
+    if (c == 60) {
+      p++;
+      final hex = StringBuffer();
+      while (p < b.length && b[p] != 62) {
+        if (!_isWs(b[p])) hex.writeCharCode(b[p]);
+        p++;
+      }
+      p++;
+      var h = hex.toString();
+      if (h.length.isOdd) h += '0';
+      return _PdfStr([
+        for (var i = 0; i < h.length; i += 2)
+          int.parse(h.substring(i, i + 2), radix: 16)
+      ]);
+    }
+    final w = word();
+    if (w == 'true') return true;
+    if (w == 'false') return false;
+    if (w == 'null') return null;
+    final n = num.tryParse(w);
+    if (n != null) {
+      // مرجع غير مباشر؟ «رقم رقم R»
+      if (n is int || n == n.roundToDouble()) {
+        final save = p;
+        final w2 = word();
+        final g = int.tryParse(w2);
+        if (g != null) {
+          final save2 = p;
+          if (word() == 'R') return _PdfRef(n.toInt(), g);
+          p = save2;
+        }
+        p = save;
+      }
+      return n;
+    }
+    throw doc.err('تالف أو ناقص');
+  }
+}
+
+List<int> _pdfInflate(_PdfDoc doc, List<int> data, Map<String, Object?> dict) {
+  var out = data;
+  final filters = <String>[];
+  final f = dict['Filter'];
+  if (f is _PdfName) filters.add(f.v);
+  if (f is List) {
+    for (final e in f) {
+      if (e is _PdfName) filters.add(e.v);
+    }
+  }
+  for (final name in filters) {
+    if (name == 'FlateDecode' || name == 'Fl') {
+      try {
+        out = ZLibDecoder().convert(out);
+      } catch (_) {
+        throw doc.err('تالف أو ناقص');
+      }
+    } else {
+      throw doc.err('فيه ضغط مش مدعوم ($name)');
+    }
+  }
+  // فك تنبؤ PNG لو موجود (في جداول xref المضغوطة غالبًا)
+  Object? parms = dict['DecodeParms'] ?? dict['DP'];
+  if (parms is List && parms.isNotEmpty) parms = parms.first;
+  if (parms is Map) {
+    final predictor = (parms['Predictor'] as num?)?.toInt() ?? 1;
+    if (predictor > 1) {
+      final columns = (parms['Columns'] as num?)?.toInt() ?? 1;
+      final colors = (parms['Colors'] as num?)?.toInt() ?? 1;
+      final bpc = (parms['BitsPerComponent'] as num?)?.toInt() ?? 8;
+      final rowSize = (colors * columns * bpc + 7) ~/ 8;
+      final bpp = (colors * bpc + 7) ~/ 8;
+      final res = <int>[];
+      var prev = List<int>.filled(rowSize, 0);
+      var i = 0;
+      while (i < out.length) {
+        final filter = predictor == 2 ? 0 : out[i++];
+        final row = out.sublist(i, math.min(i + rowSize, out.length));
+        i += rowSize;
+        final cur = List<int>.filled(rowSize, 0);
+        for (var j = 0; j < rowSize; j++) {
+          final raw = j < row.length ? row[j] : 0;
+          final left = j >= bpp ? cur[j - bpp] : 0;
+          final up = prev[j];
+          final upLeft = j >= bpp ? prev[j - bpp] : 0;
+          var v = raw;
+          if (filter == 1) {
+            v = raw + left;
+          } else if (filter == 2) {
+            v = raw + up;
+          } else if (filter == 3) {
+            v = raw + ((left + up) >> 1);
+          } else if (filter == 4) {
+            final pa = (up - upLeft).abs();
+            final pb = (left - upLeft).abs();
+            final pc = (left + up - upLeft - upLeft).abs();
+            final pr = (pa <= pb && pa <= pc) ? left : (pb <= pc ? up : upLeft);
+            v = raw + pr;
+          }
+          cur[j] = v & 0xff;
+        }
+        res.addAll(cur);
+        prev = cur;
+      }
+      out = res;
+    }
+  }
+  return out;
+}
+
+_PdfObj _pdfParseIndirect(_PdfDoc doc, int offset) {
+  final ps = _PdfParser(doc, offset);
+  ps.ws();
+  final n = int.tryParse(ps.word());
+  final g = int.tryParse(ps.word());
+  if (n == null || g == null || ps.word() != 'obj') {
+    throw doc.err('تالف أو ناقص');
+  }
+  final v = ps.value();
+  ps.ws();
+  List<int>? stream;
+  if (ps.eat('stream')) {
+    if (ps.p < doc.b.length && doc.b[ps.p] == 13) ps.p++;
+    if (ps.p < doc.b.length && doc.b[ps.p] == 10) ps.p++;
+    int? len;
+    if (v is Map) {
+      final l = v['Length'];
+      if (l is num) len = l.toInt();
+      if (l is _PdfRef) {
+        final lo = _pdfLoadObj(doc, l);
+        if (lo?.value is num) len = (lo!.value as num).toInt();
+      }
+    }
+    if (len != null && len >= 0 && ps.p + len <= doc.b.length) {
+      stream = doc.b.sublist(ps.p, ps.p + len);
+    } else {
+      // الطول مش موثوق: بندوّر على endstream
+      final idx = _pdfFind(doc.b, 'endstream'.codeUnits, ps.p);
+      if (idx < 0) throw doc.err('تالف أو ناقص');
+      var end = idx;
+      while (end > ps.p && (doc.b[end - 1] == 10 || doc.b[end - 1] == 13)) {
+        end--;
+      }
+      stream = doc.b.sublist(ps.p, end);
+    }
+  }
+  return _PdfObj(v, stream);
+}
+
+int _pdfFind(List<int> b, List<int> pat, int from) {
+  outer:
+  for (var i = from; i + pat.length <= b.length; i++) {
+    for (var j = 0; j < pat.length; j++) {
+      if (b[i + j] != pat[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+int _pdfFindLast(List<int> b, List<int> pat) {
+  for (var i = b.length - pat.length; i >= 0; i--) {
+    var ok = true;
+    for (var j = 0; j < pat.length; j++) {
+      if (b[i + j] != pat[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
+_PdfObj? _pdfLoadObj(_PdfDoc doc, _PdfRef r) {
+  final cached = doc.objs[r];
+  if (cached != null) return cached;
+  final off = doc.offsets[r];
+  if (off != null) {
+    final o = _pdfParseIndirect(doc, off);
+    doc.objs[r] = o;
+    return o;
+  }
+  final holder = doc.compressedIn[r];
+  if (holder != null) {
+    final ho = _pdfLoadObj(doc, holder);
+    if (ho == null || ho.stream == null || ho.value is! Map) {
+      throw doc.err('تالف أو ناقص');
+    }
+    final dict = (ho.value as Map).cast<String, Object?>();
+    final data = _pdfInflate(doc, ho.stream!, dict);
+    final first = (dict['First'] as num?)?.toInt() ?? 0;
+    final header = String.fromCharCodes(data.sublist(0, math.min(first, data.length)));
+    final nums = header
+        .trim()
+        .split(RegExp(r'\s+'))
+        .map(int.tryParse)
+        .whereType<int>()
+        .toList();
+    for (var i = 0; i + 1 < nums.length; i += 2) {
+      final num_ = nums[i];
+      final start = first + nums[i + 1];
+      final end = i + 3 < nums.length ? first + nums[i + 3] : data.length;
+      if (num_ == r.num) {
+        // بنقرا القيمة من نسخة مؤقتة بنفس بايتات الكائن
+        final sub = _PdfDoc(doc.name, data.sublist(start, math.min(end, data.length)));
+        final v = _PdfParser(sub, 0).value();
+        final o = _PdfObj(v);
+        doc.objs[r] = o;
+        return o;
+      }
+    }
+    throw doc.err('تالف أو ناقص');
+  }
+  return null;
+}
+
+Object? _pdfResolve(_PdfDoc doc, Object? v) =>
+    v is _PdfRef ? _pdfLoadObj(doc, v)?.value : v;
+
+void _pdfParseXrefAt(_PdfDoc doc, int offset, Set<int> seen) {
+  if (!seen.add(offset) || offset < 0 || offset >= doc.b.length) return;
+  final ps = _PdfParser(doc, offset);
+  ps.ws();
+  if (ps.eat('xref')) {
+    while (true) {
+      ps.ws();
+      final save = ps.p;
+      final w = ps.word();
+      if (w == 'trailer') {
+        final t = ps.value();
+        if (t is Map) _pdfTrailer(doc, t.cast<String, Object?>(), seen);
+        return;
+      }
+      final first = int.tryParse(w);
+      final count = int.tryParse(ps.word());
+      if (first == null || count == null) {
+        ps.p = save;
+        return;
+      }
+      for (var i = 0; i < count; i++) {
+        ps.ws();
+        final lineStart = ps.p;
+        // سطر xref ثابت ٢٠ بايت غالبًا، بس بنقراه بكلمات عشان اختلافات الأسطر
+        final off = int.tryParse(ps.word());
+        final gen = int.tryParse(ps.word());
+        final kind = ps.word();
+        if (off != null && gen != null && kind == 'n') {
+          doc.offsets.putIfAbsent(_PdfRef(first + i, gen), () => off);
+        }
+        if (ps.p == lineStart) break;
+      }
+    }
+  }
+  // جدول xref مضغوط (كائن stream)
+  final obj = _pdfParseIndirect(doc, offset);
+  if (obj.value is Map && obj.stream != null) {
+    final dict = (obj.value as Map).cast<String, Object?>();
+    final data = _pdfInflate(doc, obj.stream!, dict);
+    final w = (dict['W'] as List).map((e) => (e as num).toInt()).toList();
+    final entrySize = w.fold<int>(0, (a, e) => a + e);
+    final index = <int>[];
+    final idx = dict['Index'];
+    if (idx is List) {
+      index.addAll(idx.map((e) => (e as num).toInt()));
+    } else {
+      index.addAll([0, (dict['Size'] as num?)?.toInt() ?? 0]);
+    }
+    var pos = 0;
+    int field(int at, int len, int dflt) {
+      if (len == 0) return dflt;
+      var v = 0;
+      for (var i = 0; i < len; i++) v = (v << 8) | data[at + i];
+      return v;
+    }
+
+    for (var s = 0; s + 1 < index.length; s += 2) {
+      for (var i = 0; i < index[s + 1]; i++) {
+        if (pos + entrySize > data.length) break;
+        final type = field(pos, w[0], 1);
+        final f2 = field(pos + w[0], w[1], 0);
+        final f3 = field(pos + w[0] + w[1], w[2], 0);
+        final ref = _PdfRef(index[s] + i, type == 1 ? f3 : 0);
+        if (type == 1) {
+          doc.offsets.putIfAbsent(ref, () => f2);
+        } else if (type == 2) {
+          doc.compressedIn.putIfAbsent(ref, () => _PdfRef(f2, 0));
+        }
+        pos += entrySize;
+      }
+    }
+    _pdfTrailer(doc, dict, seen);
+  }
+}
+
+void _pdfTrailer(_PdfDoc doc, Map<String, Object?> t, Set<int> seen) {
+  if (t.containsKey('Encrypt')) doc.encrypted = true;
+  final root = t['Root'];
+  if (doc.root == null && root is _PdfRef) doc.root = root;
+  final prev = t['Prev'];
+  if (prev is num) _pdfParseXrefAt(doc, prev.toInt(), seen);
+  final xrefStm = t['XRefStm'];
+  if (xrefStm is num) _pdfParseXrefAt(doc, xrefStm.toInt(), seen);
+}
+
+/// إعادة بناء الفهرس بمسح الملف لو جدول xref بايظ (ملفات كتير بتتصلح كده).
+void _pdfRebuild(_PdfDoc doc) {
+  final text = String.fromCharCodes(doc.b);
+  final re = RegExp(r'(?:^|[\r\n])(\d+)\s+(\d+)\s+obj\b');
+  for (final m in re.allMatches(text)) {
+    final ref = _PdfRef(int.parse(m.group(1)!), int.parse(m.group(2)!));
+    // آخر نسخة من الكائن هي الصح
+    doc.offsets[ref] = m.start + (text[m.start] == '\n' || text[m.start] == '\r' ? 1 : 0);
+  }
+  if (text.contains('/Encrypt')) doc.encrypted = true;
+  for (final ref in doc.offsets.keys.toList()) {
+    try {
+      final o = _pdfLoadObj(doc, ref);
+      final v = o?.value;
+      if (v is Map && v['Type'] is _PdfName && (v['Type'] as _PdfName).v == 'Catalog') {
+        doc.root = ref;
+      }
+    } catch (_) {}
+  }
+}
+
+_PdfDoc _pdfOpen(String name, List<int> bytes) {
+  final doc = _PdfDoc(name, bytes);
+  final head = bytes.length > 1024 ? bytes.sublist(0, 1024) : bytes;
+  if (_pdfFind(head, '%PDF-'.codeUnits, 0) < 0) {
+    throw doc.err('مش ملف PDF سليم');
+  }
+  var ok = false;
+  try {
+    final sx = _pdfFindLast(bytes, 'startxref'.codeUnits);
+    if (sx >= 0) {
+      final ps = _PdfParser(doc, sx + 9);
+      final off = int.tryParse(ps.word());
+      if (off != null) _pdfParseXrefAt(doc, off, <int>{});
+    }
+    ok = doc.root != null && _pdfLoadObj(doc, doc.root!) != null;
+  } catch (_) {
+    ok = false;
+  }
+  if (!ok) {
+    doc.offsets.clear();
+    doc.objs.clear();
+    doc.compressedIn.clear();
+    doc.root = null;
+    _pdfRebuild(doc);
+  }
+  if (doc.encrypted) throw doc.err('محمي بكلمة سر');
+  if (doc.root == null) throw doc.err('تالف أو ناقص');
+  return doc;
+}
+
+/// صفحات الملف بترتيبها، مع الخصائص الموروثة من شجرة الصفحات.
+List<(_PdfRef, Map<String, Object?>)> _pdfPages(_PdfDoc doc) {
+  final catalog = _pdfResolve(doc, doc.root);
+  if (catalog is! Map) throw doc.err('تالف أو ناقص');
+  final pagesRef = catalog['Pages'];
+  final out = <(_PdfRef, Map<String, Object?>)>[];
+  final seen = <_PdfRef>{};
+  void walk(Object? node, Map<String, Object?> inherited) {
+    final ref = node is _PdfRef ? node : null;
+    if (ref != null && !seen.add(ref)) throw doc.err('تالف أو ناقص');
+    final v = _pdfResolve(doc, node);
+    if (v is! Map) throw doc.err('تالف أو ناقص');
+    final dict = v.cast<String, Object?>();
+    final inh = {...inherited};
+    for (final k in ['Resources', 'MediaBox', 'CropBox', 'Rotate']) {
+      if (dict.containsKey(k)) inh[k] = dict[k];
+    }
+    final kids = dict['Kids'];
+    final type = dict['Type'];
+    final isPage = (type is _PdfName && type.v == 'Page') || kids == null;
+    if (isPage) {
+      if (ref == null) throw doc.err('تالف أو ناقص');
+      final page = {...dict};
+      for (final e in inh.entries) {
+        page.putIfAbsent(e.key, () => e.value);
+      }
+      out.add((ref, page));
+      return;
+    }
+    final list = _pdfResolve(doc, kids);
+    if (list is! List) throw doc.err('تالف أو ناقص');
+    for (final k in list) {
+      walk(k, inh);
+    }
+  }
+
+  walk(pagesRef, const {});
+  if (out.isEmpty) throw doc.err('مفيهوش صفحات');
+  return out;
+}
+
+String _pdfWriteValue(Object? v, Map<_PdfRef, int> renumber, _PdfDoc doc) {
+  if (v == null) return 'null';
+  if (v is bool) return v ? 'true' : 'false';
+  if (v is num) {
+    if (v == v.roundToDouble() && v.abs() < 1e15) return '${v.toInt()}';
+    return v.toString();
+  }
+  if (v is _PdfName) {
+    final esc = v.v.replaceAllMapped(RegExp(r'[^!-~]|[#()<>[\]{}/%]'),
+        (m) => '#${m.group(0)!.codeUnitAt(0).toRadixString(16).padLeft(2, '0').toUpperCase()}');
+    return '/$esc';
+  }
+  if (v is _PdfStr) {
+    return '<${v.bytes.map((e) => e.toRadixString(16).padLeft(2, '0')).join()}>';
+  }
+  if (v is _PdfRef) {
+    final n = renumber[v];
+    if (n == null) throw doc.err('تالف أو ناقص');
+    return '$n 0 R';
+  }
+  if (v is List) {
+    return '[${v.map((e) => _pdfWriteValue(e, renumber, doc)).join(' ')}]';
+  }
+  if (v is Map) {
+    final parts = <String>[];
+    v.forEach((k, val) {
+      parts.add('${_pdfWriteValue(_PdfName(k.toString()), renumber, doc)} '
+          '${_pdfWriteValue(val, renumber, doc)}');
+    });
+    return '<<${parts.join(' ')}>>';
+  }
+  throw doc.err('تالف أو ناقص');
+}
+
+/// دمج ملفات PDF (مسارات نسخ الشغل + أسماء العرض) وكتابة الناتج في
+/// [outPath]. بيرجّع عدد الصفحات الكلي. أي ملف محمي/تالف بيوقف الدمج
+/// باسمه قبل ما أي ناتج يتحفظ.
+int pdfMergeFiles(List<(String, String)> inputs, String outPath) {
+  final docs = <_PdfDoc>[];
+  final allPages = <(_PdfDoc, _PdfRef, Map<String, Object?>)>[];
+  for (final (path, name) in inputs) {
+    final f = File(path);
+    if (!f.existsSync()) throw PdfMergeError(name, 'مش موجود');
+    final doc = _pdfOpen(name, f.readAsBytesSync());
+    docs.add(doc);
+    for (final (ref, page) in _pdfPages(doc)) {
+      allPages.add((doc, ref, page));
+    }
+  }
+  // ترقيم جديد: ١ كتالوج، ٢ شجرة الصفحات، وبعدين كائنات كل ملف
+  final renumber = <_PdfDoc, Map<_PdfRef, int>>{};
+  var next = 3;
+  for (final doc in docs) {
+    final map = <_PdfRef, int>{};
+    final refs = <_PdfRef>{...doc.offsets.keys, ...doc.compressedIn.keys};
+    for (final ref in refs) {
+      // حاويات ObjStm وجداول xref المضغوطة ما بتتنسخش (محتواها بقى كائنات)
+      final o = _pdfLoadObj(doc, ref);
+      final v = o?.value;
+      if (v is Map) {
+        final t = v['Type'];
+        if (t is _PdfName && (t.v == 'ObjStm' || t.v == 'XRef')) continue;
+      }
+      map[ref] = next++;
+    }
+    renumber[doc] = map;
+  }
+  final pageNums = <int>[];
+  final out = BytesBuilder();
+  final offsets = <int, int>{};
+  void writeObj(int num, String body, [List<int>? stream]) {
+    offsets[num] = out.length;
+    out.add('$num 0 obj\n'.codeUnits);
+    out.add(body.codeUnits);
+    if (stream != null) {
+      out.add('\nstream\n'.codeUnits);
+      out.add(stream);
+      out.add('\nendstream'.codeUnits);
+    }
+    out.add('\nendobj\n'.codeUnits);
+  }
+
+  out.add('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n'.codeUnits);
+  for (final doc in docs) {
+    final map = renumber[doc]!;
+    final pageDicts = {
+      for (final (d, ref, page) in allPages)
+        if (identical(d, doc)) ref: page
+    };
+    final entries = map.entries.toList()..sort((a, b) => a.value.compareTo(b.value));
+    for (final e in entries) {
+      final o = _pdfLoadObj(doc, e.key)!;
+      var v = o.value;
+      if (pageDicts.containsKey(e.key)) {
+        final page = {...pageDicts[e.key]!};
+        page['Type'] = const _PdfName('Page');
+        page['Parent'] = const _PdfRef(-2, 0); // بتتظبط تحت برقم ٢
+        v = page;
+      }
+      final local = {...map, const _PdfRef(-2, 0): 2};
+      if (o.stream != null && v is Map) {
+        final dict = {...v.cast<String, Object?>(), 'Length': o.stream!.length};
+        writeObj(e.value, _pdfWriteValue(dict, local, doc), o.stream);
+      } else {
+        writeObj(e.value, _pdfWriteValue(v, local, doc));
+      }
+      if (pageDicts.containsKey(e.key)) pageNums.add(e.value);
+    }
+  }
+  // ترتيب الصفحات = ترتيب الاختيار، مش ترتيب أرقام الكائنات
+  final orderedPageNums = [
+    for (final (doc, ref, _) in allPages) renumber[doc]![ref]!
+  ];
+  writeObj(2,
+      '<< /Type /Pages /Kids [${orderedPageNums.map((n) => '$n 0 R').join(' ')}] /Count ${orderedPageNums.length} >>');
+  writeObj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  final xrefAt = out.length;
+  final size = next;
+  final sb = StringBuffer('xref\n0 $size\n0000000000 65535 f \n');
+  for (var i = 1; i < size; i++) {
+    sb.write('${(offsets[i] ?? 0).toString().padLeft(10, '0')} 00000 n \n');
+  }
+  sb.write('trailer\n<< /Size $size /Root 1 0 R >>\nstartxref\n$xrefAt\n%%EOF\n');
+  out.add(sb.toString().codeUnits);
+  File(outPath).writeAsBytesSync(out.toBytes(), flush: true);
+  return orderedPageNums.length;
+}
+// <<< PDFMERGE
+
 class OpenedFiles {
   static const _ch = MethodChannel('a2r/open_files');
 
@@ -16655,6 +17360,244 @@ Future<String?> askExternalPickSame(BuildContext context, String title, String b
   );
 }
 
+// =====================================================================
+//  دمج PDF: اختيار أكتر من ملف ودمجهم في ملف واحد بترتيب الاختيار.
+//  الصفحات بتتنقل زي ما هي بالظبط، والأصول ما بتتلمسش، والناتج بيتحفظ
+//  في A2R#A2R/Receipts وبيظهر في «ملفاتي» للمشاركة أو الفتح.
+// =====================================================================
+class MergePdfScreen extends StatefulWidget {
+  const MergePdfScreen({super.key});
+  @override
+  State<MergePdfScreen> createState() => _MergePdfScreenState();
+}
+
+class _MergePdfScreenState extends State<MergePdfScreen> {
+  final List<OpenedFile> files = [];
+  bool busy = false;
+  String? error;
+  String? resultPath;
+  int resultPages = 0;
+
+  Future<void> _add() async {
+    if (busy) return;
+    try {
+      final picked = await OpenedFiles.pickFile(pdfOnly: true);
+      if (picked == null || !mounted) return;
+      if (!picked.isPdf) {
+        snack(context, 'اختار ملف PDF');
+        return;
+      }
+      setState(() {
+        files.add(picked);
+        error = null;
+        resultPath = null;
+      });
+    } catch (e, st) {
+      AppLog.e('mergePdf.add', e, st);
+      if (mounted) snack(context, 'تعذر فتح اختيار الملف');
+    }
+  }
+
+  void _move(int i, int delta) {
+    final j = i + delta;
+    if (busy || j < 0 || j >= files.length) return;
+    setState(() {
+      final f = files.removeAt(i);
+      files.insert(j, f);
+      resultPath = null;
+    });
+  }
+
+  Future<void> _merge() async {
+    if (busy || files.length < 2) return;
+    setState(() {
+      busy = true;
+      error = null;
+      resultPath = null;
+    });
+    File? part;
+    try {
+      final dir = await Store.outDir('Receipts');
+      final now = DateTime.now();
+      var sub = Directory(
+          '${dir.path}/${Store.dateName(now)}/${Store.timeName(now)}');
+      var n = 2;
+      while (await sub.exists()) {
+        sub = Directory(
+            '${dir.path}/${Store.dateName(now)}/${Store.timeName(now)}_${n++}');
+      }
+      await sub.create(recursive: true);
+      final stamp =
+          '${Store.dateName(now)}-${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
+      final dest = '${sub.path}/merged-$stamp.pdf';
+      part = File('$dest.part');
+      final inputs = [
+        for (final f in files)
+          (f.path, f.name.isEmpty ? f.path.split('/').last : f.name)
+      ];
+      final pages = await compute(
+          _mergePdfJob, (inputs, part.path));
+      await part.rename(dest);
+      part = null;
+      await Store.archivePath(dest);
+      // نسخ الاختيار المؤقتة بس اللي بتتمسح؛ الأصول بره البرنامج زي ما هي
+      for (final f in files) {
+        try {
+          await File(f.path).delete();
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() {
+        resultPath = dest;
+        resultPages = pages;
+        files.clear();
+      });
+      snack(context, 'اتدمجوا في ملف واحد ($pages صفحة) واتحفظ في «ملفاتي»');
+    } catch (e, st) {
+      AppLog.e('mergePdf.merge', e, st);
+      try {
+        if (part != null && await part.exists()) await part.delete();
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() => error = e is PdfMergeError
+          ? e.toString()
+          : 'تعذر الدمج: ${errText(e)}');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('دمج PDF')),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
+          child: Text(
+            'ضيف ملفات PDF واحد ورا التاني، والدمج هيبقى بنفس الترتيب اللي تحت. '
+            'تقدر ترتّب بالأسهم قبل الدمج، والأصول مش هتتلمس.',
+            style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+          ),
+        ),
+        if (error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+            child: Card(
+              shape: kCardShape,
+              color: Theme.of(context).colorScheme.errorContainer,
+              child: ListTile(
+                leading: const Icon(Icons.error_outline_rounded),
+                title: Text(error!),
+              ),
+            ),
+          ),
+        if (resultPath != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+            child: Card(
+              shape: kCardShape,
+              child: ListTile(
+                leading: const Icon(Icons.picture_as_pdf_rounded,
+                    size: 36, color: Colors.red),
+                title: Text(resultPath!.split('/').last),
+                subtitle: Text('$resultPages صفحة · في «ملفاتي»'),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    tooltip: 'فتح',
+                    icon: const Icon(Icons.open_in_new_rounded),
+                    onPressed: () => OpenFilex.open(resultPath!),
+                  ),
+                  IconButton(
+                    tooltip: 'مشاركة',
+                    icon: const Icon(Icons.share_rounded),
+                    onPressed: () => shareFiles(context, [resultPath!]),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        Expanded(
+          child: files.isEmpty
+              ? const Center(child: Text('لسه ما ضفتش ملفات'))
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+                  itemCount: files.length,
+                  itemBuilder: (_, i) {
+                    final f = files[i];
+                    final name =
+                        f.name.isEmpty ? f.path.split('/').last : f.name;
+                    return Card(
+                      shape: kCardShape,
+                      child: ListTile(
+                        leading: CircleAvatar(child: Text('${i + 1}')),
+                        title: Text(name,
+                            maxLines: 2, overflow: TextOverflow.ellipsis),
+                        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                          IconButton(
+                            tooltip: 'طلّع فوق',
+                            icon: const Icon(Icons.arrow_upward_rounded),
+                            onPressed: busy || i == 0 ? null : () => _move(i, -1),
+                          ),
+                          IconButton(
+                            tooltip: 'نزّل تحت',
+                            icon: const Icon(Icons.arrow_downward_rounded),
+                            onPressed: busy || i == files.length - 1
+                                ? null
+                                : () => _move(i, 1),
+                          ),
+                          IconButton(
+                            tooltip: 'شيل من الدمج',
+                            icon: const Icon(Icons.close_rounded,
+                                color: Colors.red),
+                            onPressed: busy
+                                ? null
+                                : () => setState(() {
+                                      files.removeAt(i);
+                                      resultPath = null;
+                                    }),
+                          ),
+                        ]),
+                      ),
+                    );
+                  },
+                ),
+        ),
+        SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+            child: Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: busy ? null : _add,
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('ضيف ملف PDF'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: busy || files.length < 2 ? null : _merge,
+                  icon: busy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.call_merge_rounded),
+                  label: Text(busy ? 'بيدمج…' : 'ادمج (${files.length})'),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+int _mergePdfJob((List<(String, String)>, String) job) =>
+    pdfMergeFiles(job.$1, job.$2);
+
 class MainScreen extends StatefulWidget {
   final Session session;
   const MainScreen({super.key, required this.session});
@@ -17628,6 +18571,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           const Text('ملفاتي',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const Spacer(),
+          IconButton(
+            tooltip: 'دمج PDF',
+            icon: const Icon(Icons.call_merge_rounded),
+            onPressed: busy
+                ? null
+                : () async {
+                    await _open(const MergePdfScreen());
+                  },
+          ),
           IconButton(
             tooltip: 'افتح ملف للتعديل',
             icon: const Icon(Icons.folder_open_rounded),
