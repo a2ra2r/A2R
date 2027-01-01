@@ -5208,13 +5208,17 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
   final sheet = (a['sheet'] as bool?) ?? false;
   final bs = math.max(th ? 12 : 16, (math.max(w, h) / (th ? 48 : (sheet ? 24 : 40))).round());
   final gw = (w + bs - 1) ~/ bs, gh = (h + bs - 1) ~/ bs;
-  final bg = List.generate(3, (_) => List<double>.filled(gw * gh, 255.0));
-  final hist = List<int>.filled(256, 0);
+  final bgR = Float32List(gw * gh)..fillRange(0, gw * gh, 255.0);
+  final bgG = Float32List(gw * gh)..fillRange(0, gw * gh, 255.0);
+  final bgB = Float32List(gw * gh)..fillRange(0, gw * gh, 255.0);
+  final hist = Int32List(256);
 
   for (var gy = 0; gy < gh; gy++) {
+    final y0 = gy * bs;
+    final y1 = math.min(h, y0 + bs);
     for (var gx = 0; gx < gw; gx++) {
-      final x0 = gx * bs, y0 = gy * bs;
-      final x1 = math.min(w, x0 + bs), y1 = math.min(h, y0 + bs);
+      final x0 = gx * bs;
+      final x1 = math.min(w, x0 + bs);
       hist.fillRange(0, 256, 0);
       for (var y = y0; y < y1; y++) {
         var i = (y * w + x0) * 4;
@@ -5245,87 +5249,93 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
       }
       if (n > 0) {
         final k = gy * gw + gx;
-        bg[0][k] = sr / n;
-        bg[1][k] = sg / n;
-        bg[2][k] = sb / n;
+        final invN = 1.0 / n;
+        bgR[k] = sr * invN;
+        bgG[k] = sg * invN;
+        bgB[k] = sb * invN;
       }
     }
   }
 
-  List<double> blur(List<double> g) {
-    final o = List<double>.filled(g.length, 0);
+  Float32List blur(Float32List g) {
+    final o = Float32List(g.length);
     for (var y = 0; y < gh; y++) {
+      final ym = y > 0 ? y - 1 : 0;
+      final yp = y + 1 < gh ? y + 1 : gh - 1;
       for (var x = 0; x < gw; x++) {
-        var s = 0.0;
-        for (var dy = -1; dy <= 1; dy++) {
-          for (var dx = -1; dx <= 1; dx++) {
-            final yy = (y + dy).clamp(0, gh - 1).toInt();
-            final xx = (x + dx).clamp(0, gw - 1).toInt();
-            s += g[yy * gw + xx];
-          }
-        }
-        o[y * gw + x] = s / 9;
+        final xm = x > 0 ? x - 1 : 0;
+        final xp = x + 1 < gw ? x + 1 : gw - 1;
+        o[y * gw + x] = (g[ym * gw + xm] + g[ym * gw + x] + g[ym * gw + xp] +
+                g[y * gw + xm] + g[y * gw + x] + g[y * gw + xp] +
+                g[yp * gw + xm] + g[yp * gw + x] + g[yp * gw + xp]) / 9.0;
       }
     }
     return o;
   }
 
-  for (var c = 0; c < 3; c++) {
-    bg[c] = blur(blur(bg[c]));
+  var bR = blur(blur(bgR));
+  var bG = blur(blur(bgG));
+  var bB = blur(blur(bgB));
+  // تخزين مقلوب الورقة 255 / paper مرة واحدة لكل خلية بدل 30 مليون قسمة
+  for (var i = 0; i < bR.length; i++) {
+    bR[i] = 255.0 / (bR[i] < 40.0 ? 40.0 : bR[i]);
+    bG[i] = 255.0 / (bG[i] < 40.0 ? 40.0 : bG[i]);
+    bB[i] = 255.0 / (bB[i] < 40.0 ? 40.0 : bB[i]);
   }
 
-  // One smooth tone curve after local paper normalization. No stacked
-  // thermal + threshold curve, and no discontinuity around pale strokes.
   final wp = th ? 242.0 : (plain ? 255.0 : (sheet ? 235.0 : 238.0));
   final gam = photocopy ? 1.25 : (th ? 1.65 : (plain ? 1.0 : (sheet ? 1.35 : 1.25)));
   final black = photocopy ? 45.0 : 0.0;
-  final lut = List<int>.generate(256, (i) {
+  final lut = Uint8List(256);
+  for (var i = 0; i < 256; i++) {
     final t = ((i - black) / (wp - black)).clamp(0.0, 1.0);
-    return (255.0 * math.pow(t, gam)).round().clamp(0, 255).toInt();
-  });
+    lut[i] = (255.0 * math.pow(t, gam)).round().clamp(0, 255).toInt();
+  }
 
-  final cx0 = List<int>.filled(w, 0), cx1 = List<int>.filled(w, 0);
-  final ctx = List<double>.filled(w, 0);
+  final cx0 = Int32List(w), cx1 = Int32List(w);
+  final ctx = Float32List(w), invCtx = Float32List(w);
+  final invBs = 1.0 / bs;
   for (var x = 0; x < w; x++) {
-    final fx = ((x + 0.5) / bs - 0.5).clamp(0.0, gw - 1.0).toDouble();
-    cx0[x] = fx.floor();
-    cx1[x] = math.min(gw - 1, cx0[x] + 1);
-    ctx[x] = fx - cx0[x];
+    final fx = ((x + 0.5) * invBs - 0.5).clamp(0.0, gw - 1.0).toDouble();
+    final f0 = fx.floor();
+    cx0[x] = f0;
+    cx1[x] = f0 + 1 < gw ? f0 + 1 : gw - 1;
+    final tx = fx - f0;
+    ctx[x] = tx;
+    invCtx[x] = 1.0 - tx;
   }
 
   final out = Uint8List(w * h * 4);
   for (var y = 0; y < h; y++) {
-    final fy = ((y + 0.5) / bs - 0.5).clamp(0.0, gh - 1.0).toDouble();
+    final fy = ((y + 0.5) * invBs - 0.5).clamp(0.0, gh - 1.0).toDouble();
     final y0 = fy.floor();
-    final y1 = math.min(gh - 1, y0 + 1);
+    final y1 = y0 + 1 < gh ? y0 + 1 : gh - 1;
     final ty = fy - y0;
-    for (var x = 0; x < w; x++) {
-      final i = (y * w + x) * 4;
-      final tx = ctx[x];
-      final a0 = y0 * gw + cx0[x], a1 = y0 * gw + cx1[x];
-      final b0 = y1 * gw + cx0[x], b1 = y1 * gw + cx1[x];
-      // حساب القنوات مباشرة بدون إنشاء List أو دالة محلية لكل بكسل.
-      final paperR = (bg[0][a0] * (1 - tx) + bg[0][a1] * tx) * (1 - ty) +
-          (bg[0][b0] * (1 - tx) + bg[0][b1] * tx) * ty;
-      final paperG = (bg[1][a0] * (1 - tx) + bg[1][a1] * tx) * (1 - ty) +
-          (bg[1][b0] * (1 - tx) + bg[1][b1] * tx) * ty;
-      final paperB = (bg[2][a0] * (1 - tx) + bg[2][a1] * tx) * (1 - ty) +
-          (bg[2][b0] * (1 - tx) + bg[2][b1] * tx) * ty;
-      var vr = src[i] * 255 / (paperR < 40 ? 40 : paperR);
-      var vg = src[i + 1] * 255 / (paperG < 40 ? 40 : paperG);
-      var vb = src[i + 2] * 255 / (paperB < 40 ? 40 : paperB);
+    final invTy = 1.0 - ty;
+    final row0 = y0 * gw, row1 = y1 * gw;
+    var i = y * w * 4;
+    for (var x = 0; x < w; x++, i += 4) {
+      final tx = ctx[x], itx = invCtx[x];
+      final x0 = cx0[x], x1 = cx1[x];
+      final a0 = row0 + x0, a1 = row0 + x1;
+      final b0 = row1 + x0, b1 = row1 + x1;
+      final w00 = itx * invTy, w01 = tx * invTy, w10 = itx * ty, w11 = tx * ty;
+      final sR = bR[a0] * w00 + bR[a1] * w01 + bR[b0] * w10 + bR[b1] * w11;
+      final sG = bG[a0] * w00 + bG[a1] * w01 + bG[b0] * w10 + bG[b1] * w11;
+      final sB = bB[a0] * w00 + bB[a1] * w01 + bB[b0] * w10 + bB[b1] * w11;
+      var vr = (src[i] * sR).round();
+      var vg = (src[i + 1] * sG).round();
+      var vb = (src[i + 2] * sB).round();
       if (vr > 255) vr = 255;
       if (vg > 255) vg = 255;
       if (vb > 255) vb = 255;
       int r, g, b;
       if (photocopy) {
-        final lum = ((vr * 54 + vg * 183 + vb * 19) / 256).round().clamp(0, 255);
-        r = g = b = lut[lum];
+        r = g = b = lut[(vr * 54 + vg * 183 + vb * 19) >> 8];
       } else {
-        r = lut[vr.round()]; g = lut[vg.round()]; b = lut[vb.round()];
+        r = lut[vr]; g = lut[vg]; b = lut[vb];
         if (gray) {
-          final l = (r * 54 + g * 183 + b * 19) >> 8;
-          r = g = b = l;
+          r = g = b = (r * 54 + g * 183 + b * 19) >> 8;
         }
       }
       out[i] = r;
@@ -5335,19 +5345,23 @@ Uint8List _cleanJob(Map<String, dynamic> a) {
     }
   }
 
-  // حدة ذكية تحسّن النص وتمنع تشويش الورق الأبيض
+  // حدة ذكية بحسابات صحيحة ثابتة (fixed-point) — نفس الشكل بالظبط وأسرع
   final k = th ? 0.30 : (plain ? 0.15 : (sheet ? 0.45 : 0.35));
+  final k256 = (k * 256.0).round();
+  final c256 = 256 + 4 * k256;
   final cp = Uint8List.fromList(out);
   final row = w * 4;
   for (var y = 1; y < h - 1; y++) {
-    for (var x = 1; x < w - 1; x++) {
-      final i = (y * w + x) * 4;
-      if (th && cp[i] > 246 && cp[i + 1] > 246 && cp[i + 2] > 246) continue;
-      for (var c = 0; c < 3; c++) {
-        final j = i + c;
-        final v = cp[j] * (1 + 4 * k) - k * (cp[j - 4] + cp[j + 4] + cp[j - row] + cp[j + row]);
-        out[j] = v < 0 ? 0 : (v > 255 ? 255 : v.round());
-      }
+    var i = (y * w + 1) * 4;
+    for (var x = 1; x < w - 1; x++, i += 4) {
+      final cr = cp[i], cg = cp[i + 1], cb = cp[i + 2];
+      if (th && cr > 246 && cg > 246 && cb > 246) continue;
+      final vr = (cr * c256 - k256 * (cp[i - 4] + cp[i + 4] + cp[i - row] + cp[i + row]) + 128) >> 8;
+      final vg = (cg * c256 - k256 * (cp[i - 3] + cp[i + 5] + cp[i + 1 - row] + cp[i + 1 + row]) + 128) >> 8;
+      final vb = (cb * c256 - k256 * (cp[i - 2] + cp[i + 6] + cp[i + 2 - row] + cp[i + 2 + row]) + 128) >> 8;
+      out[i] = vr < 0 ? 0 : (vr > 255 ? 255 : vr);
+      out[i + 1] = vg < 0 ? 0 : (vg > 255 ? 255 : vg);
+      out[i + 2] = vb < 0 ? 0 : (vb > 255 ? 255 : vb);
     }
   }
   return out;
@@ -8035,6 +8049,73 @@ Future<Uint8List> pdfPageJpeg(Uint8List bytes) async {
 // ويقارنها بقرايته من الصورة، والاختلاف «محتاج مراجعة» مش «تمام».
 // لو القراية فشلت الـPDF بيطلع زي ما هو من غير بيانات.
 final _rcMetaCache = <String, List<Map<String, Object?>>>{};
+const _rcMetaCacheMax = 40;
+bool _rcMetaCacheLoaded = false;
+Future<void>? _rcMetaCacheLoadFut;
+Future<void> _rcMetaSaveChain = Future.value();
+final _rcMetaInFlight = <String, Future<List<Map<String, Object?>>>>{};
+Future<void> _rcOcrChain = Future.value();
+
+Future<File> _rcMetaCacheFile() async =>
+    File('${(await Store.dir()).path}/rc_meta_cache.json');
+
+Future<void> _rcEnsureMetaCacheLoaded() {
+  if (_rcMetaCacheLoaded) return Future.value();
+  return _rcMetaCacheLoadFut ??= () async {
+    try {
+      final f = await _rcMetaCacheFile();
+      if (await f.exists()) {
+        final raw = jsonDecode(await f.readAsString());
+        if (raw is Map) {
+          for (final e in raw.entries) {
+            if (e.key is String && e.value is List) {
+              final list = <Map<String, Object?>>[];
+              for (final item in e.value as List) {
+                if (item is Map) list.add(Map<String, Object?>.from(item));
+              }
+              _rcMetaCache[e.key as String] = list;
+            }
+          }
+          while (_rcMetaCache.length > _rcMetaCacheMax) {
+            _rcMetaCache.remove(_rcMetaCache.keys.first);
+          }
+        }
+      }
+    } catch (e, st) {
+      AppLog.e('rcMeta.load', e, st);
+    } finally {
+      _rcMetaCacheLoaded = true;
+      _rcMetaCacheLoadFut = null;
+    }
+  }();
+}
+
+Future<void> _rcSaveMetaCache() {
+  final snapshot = jsonEncode(_rcMetaCache);
+  _rcMetaSaveChain = _rcMetaSaveChain.then((_) async {
+    try {
+      final f = await _rcMetaCacheFile();
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(snapshot, flush: true);
+      await tmp.rename(f.path);
+    } catch (e, st) {
+      AppLog.e('rcMeta.save', e, st);
+    }
+  });
+  return _rcMetaSaveChain;
+}
+
+Future<T> _rcWithOcrLock<T>(Future<T> Function() fn) {
+  final c = Completer<T>();
+  _rcOcrChain = _rcOcrChain.then((_) async {
+    try {
+      c.complete(await fn());
+    } catch (e, st) {
+      c.completeError(e, st);
+    }
+  });
+  return c.future;
+}
 
 String _rcConfuse(String s) => s
     .replaceAll(RegExp(r'[Oo]'), '0')
@@ -8102,8 +8183,13 @@ int _rcBand(double v, List<double> centers) {
   return best;
 }
 
-Future<List<Map<String, Object?>>> _rcPageMeta(String path, int page) async {
+Future<List<Map<String, Object?>>> _rcPageMeta(
+  String path,
+  int page, {
+  bool cacheOnly = false,
+}) async {
   try {
+    await _rcEnsureMetaCacheLoaded();
     final f = File(path);
     final st = await f.stat();
     final key = '$path|${st.size}|${st.modified.millisecondsSinceEpoch}';
@@ -8113,8 +8199,49 @@ Future<List<Map<String, Object?>>> _rcPageMeta(String path, int page) async {
         for (final e in hit) {...e, 'p': page},
       ];
     }
-    final lines = await _ocrLinesOf(path)
-        .timeout(const Duration(seconds: 20), onTimeout: () => []);
+    if (cacheOnly) return const [];
+    final existing = _rcMetaInFlight[key];
+    if (existing != null) {
+      final hit2 = await existing;
+      return [
+        for (final e in hit2) {...e, 'p': page},
+      ];
+    }
+    final fut = _rcComputePageMeta(path, key);
+    _rcMetaInFlight[key] = fut;
+    try {
+      final res = await fut;
+      return [
+        for (final e in res) {...e, 'p': page},
+      ];
+    } finally {
+      if (identical(_rcMetaInFlight[key], fut)) {
+        _rcMetaInFlight.remove(key);
+      }
+    }
+  } catch (e, st) {
+    AppLog.e('rcMeta', e, st);
+    return const [];
+  }
+}
+
+Future<List<Map<String, Object?>>> _rcComputePageMeta(String path, String key) async {
+  try {
+    const page = 0;
+    var timedOut = false;
+    final lines = await _rcWithOcrLock(
+      () => _ocrLinesOf(path).timeout(
+        const Duration(seconds: 20),
+        onTimeout: () {
+          timedOut = true;
+          return [];
+        },
+      ),
+    );
+    if (timedOut) {
+      AppLog.i('rcMeta timeout skipped cache: ${path.split('/').last}');
+      return const [];
+    }
     final anchors = [
       for (final l in lines)
         if (_rcCardIn(l.text).isNotEmpty) l,
@@ -8238,8 +8365,12 @@ Future<List<Map<String, Object?>>> _rcPageMeta(String path, int page) async {
         });
       }
     }
-    if (_rcMetaCache.length > 40) _rcMetaCache.clear();
+    _rcMetaCache.remove(key);
+    while (_rcMetaCache.length >= _rcMetaCacheMax) {
+      _rcMetaCache.remove(_rcMetaCache.keys.first);
+    }
     _rcMetaCache[key] = out;
+    unawaited(_rcSaveMetaCache());
     return out;
   } catch (e, st) {
     AppLog.e('rcMeta', e, st);
@@ -8264,10 +8395,11 @@ final rcMessengerKey = GlobalKey<ScaffoldMessengerState>();
 /// فحص جودة في الخلفية بعد التصوير: بيقرا الصفحة ويسخّن كاش القراية
 /// الأولية (فالـPDF والإرسال ما يتأخروش)، ولو الصفحة ضعيفة بيظهر تنبيه
 /// بس — التصوير والحفظ والإرسال مش بيقفوا عليه أبدًا.
-void rcQualityCheckBackground(String path) {
+void rcQualityCheckBackground(String path, {bool silent = false}) {
   unawaited(() async {
     try {
       final meta = await _rcPageMeta(path, 0);
+      if (silent) return;
       final weak = meta.isEmpty ||
           meta.where((e) => e['q'] == 0).length * 2 > meta.length;
       if (!weak) return;
@@ -8283,7 +8415,13 @@ Future<String?> _rcPdfKeywords(List<String> receipts) async {
   try {
     final all = <Map<String, Object?>>[];
     for (var i = 0; i < receipts.length; i++) {
-      all.addAll(await _rcPageMeta(receipts[i], i + 1));
+      final meta = await _rcPageMeta(receipts[i], i + 1, cacheOnly: true);
+      if (meta.isEmpty) {
+        // تسخين في الخلفية للمرة الجاية من غير ما نوقف الإرسال.
+        rcQualityCheckBackground(receipts[i], silent: true);
+      } else {
+        all.addAll(meta);
+      }
     }
     if (all.isEmpty) return null;
     final payload = base64Url
@@ -8968,6 +9106,10 @@ class Store {
   static Future<bool> trimMargins() async => (await _p).getBool('trim') ?? false;
   static Future<void> setTrimMargins(bool v) async => (await _p).setBool('trim', v);
 
+  /// تفعيل ميزة قفل ملفات الـ PDF بكلمة سر من الأرشيف (مقفول افتراضياً)
+  static Future<bool> pdfLockEnabled() async => (await _p).getBool('pdfLockEnabled') ?? false;
+  static Future<void> setPdfLockEnabled(bool v) async => (await _p).setBool('pdfLockEnabled', v);
+
   /// حجم الـ PDF: 0 كما هو، 1 مضغوط
   static Future<int> pdfSize() async => ((await _p).getInt('pdfSize') ?? 0).clamp(0, 1).toInt();
   static Future<void> setPdfSize(int v) async => (await _p).setInt('pdfSize', v);
@@ -9595,7 +9737,13 @@ class Store {
   static Future<void> setPdf(File f, List<String> imgs, [String? who]) async {
     final p = await _p;
     final old = p.getString('pdfPath');
-    if (old != null && old != f.path) await _archiveSentPdf(p, old); // cam: أي PDF بيتبدّل بيتحفظ
+    if (old != null && old != f.path) {
+      try {
+        await _archiveSentPdf(p, old); // cam: أي PDF بيتبدّل بيتحفظ
+      } catch (e, st) {
+        AppLog.e('archiveSentPdf', e, st);
+      }
+    }
     await p.setString('pdfPath', f.path);
     await p.setInt('pdfTime', DateTime.now().millisecondsSinceEpoch);
     await p.setStringList('pdfImgs', imgs);
@@ -10157,7 +10305,11 @@ class Trash {
       await c.delete();
       throw Exception('نسخ الملف ماكملش');
     }
-    await src.delete();
+    try {
+      await src.delete();
+    } catch (e, st) {
+      AppLog.e('moveFile.delete', e, st);
+    }
   }
 
   static List<Map<String, Object?>>? _decode(String? raw) {
@@ -11106,6 +11258,26 @@ Future<void> clearPickTarget() async {
   }
 }
 
+bool _imagePickBusy = false;
+DateTime? _imagePickSince;
+
+bool _tryAcquireImagePick() {
+  if (_imagePickBusy &&
+      _imagePickSince != null &&
+      DateTime.now().difference(_imagePickSince!) < const Duration(seconds: 20)) {
+    AppLog.i('imagePick busy ignored');
+    return false;
+  }
+  _imagePickBusy = true;
+  _imagePickSince = DateTime.now();
+  return true;
+}
+
+void _releaseImagePick() {
+  _imagePickBusy = false;
+  _imagePickSince = null;
+}
+
 Future<void> stashLostPick() async {
   try {
     final r = await ImagePicker().retrieveLostData();
@@ -11275,10 +11447,24 @@ Future<List<String>> _scanImagesImpl(BuildContext context, int limit,
 
 /// قايمة المشاركة العادية: الموظف يختار واتساب أو أي تطبيق.
 bool _shareBusy = false;
+DateTime? _shareBusySince;
+int _shareGen = 0;
 
 Future<bool> shareFiles(BuildContext context, List<String> paths, {String? text}) async {
-  if (_shareBusy) return false;
+  if (_shareBusy) {
+    final stuck = _shareBusySince != null &&
+        DateTime.now().difference(_shareBusySince!) > const Duration(seconds: 45);
+    if (!stuck) {
+      AppLog.i('shareFiles busy ignored');
+      return false;
+    }
+    AppLog.i('shareFiles stale lock reset');
+    _shareBusy = false;
+    _shareBusySince = null;
+  }
   _shareBusy = true;
+  _shareBusySince = DateTime.now();
+  final token = ++_shareGen;
   try {
     if (text != null) await Clipboard.setData(ClipboardData(text: text));
     // نوع الملف صريح مع كل ملف: معاينة المشاركة ما تعتمدش على تخمين
@@ -11308,7 +11494,10 @@ Future<bool> shareFiles(BuildContext context, List<String> paths, {String? text}
     if (context.mounted) snack(context, 'تعذر فتح قائمة المشاركة');
     return false;
   } finally {
-    _shareBusy = false;
+    if (_shareGen == token) {
+      _shareBusy = false;
+      _shareBusySince = null;
+    }
   }
 }
 
@@ -13773,7 +13962,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   PerfMode mode = PerfMode.balanced;
   int qual = 1, theme = 0, crop = 0, engine = 1, receiptEngine = 2, res = 0;
-  bool trim = false, slow = false;
+  bool trim = false, pdfLock = false, slow = false;
   String cameraDiagnostic = 'لم تُفتح كاميرا A2R بعد';
   String scannerDiagnostic = 'لم يُجرّب ماسح جوجل بعد';
   AppPalette palSel = AppPalette.gold;
@@ -13803,6 +13992,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final q = await Store.qualitySetting();
     final rs = await Store.resSetting();
     final tr = await Store.trimMargins();
+    final plk = await Store.pdfLockEnabled();
     final th = await Store.themeSetting();
     final pl = await Store.paletteSetting();
     final cr = await Store.autoCropSetting();
@@ -13821,6 +14011,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       qual = q;
       res = rs;
       trim = tr;
+      pdfLock = plk;
       theme = th;
       palSel = AppPalette.values[pl];
       crop = cr;
@@ -14171,6 +14362,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onChanged: (v) {
                         setState(() => trim = v);
                         Store.setTrimMargins(v);
+                      },
+                    ),
+                    SwitchListTile(
+                      secondary: const Icon(Icons.lock_outline_rounded),
+                      title: const Text('قفل PDF بكلمة سر'),
+                      subtitle: const Text('يظهر زر القفل في الأرشيف · القفل بكلمة سر الملف بس'),
+                      value: pdfLock,
+                      onChanged: (v) {
+                        setState(() => pdfLock = v);
+                        Store.setPdfLockEnabled(v);
                       },
                     ),
                   ]),
@@ -16226,6 +16427,306 @@ int pdfMergeFiles(List<(String, String)> inputs, String outPath) {
   out.add(sb.toString().codeUnits);
   File(outPath).writeAsBytesSync(out.toBytes(), flush: true);
   return orderedPageNums.length;
+}
+
+// ───────── تقسيم PDF وحمايته بكلمة سر (بدون حزم إضافية) ─────────
+/// تحليل نص نطاق صفحات زي "1, 3-5, 7" إلى أرقام 1-based مرتبة بدون تكرار.
+List<int> parsePdfPageRanges(String raw, int maxPage) {
+  final out = <int>{};
+  for (final part in raw.split(RegExp(r'[,،\s]+'))) {
+    final p = part.trim();
+    if (p.isEmpty) continue;
+    final m = RegExp(r'^(\d+)-(\d+)$').firstMatch(p);
+    if (m != null) {
+      var a = int.tryParse(m.group(1)!) ?? 0;
+      var b = int.tryParse(m.group(2)!) ?? 0;
+      if (a > b) {
+        final t = a; a = b; b = t;
+      }
+      for (var i = a; i <= b; i++) {
+        if (i >= 1 && i <= maxPage) out.add(i);
+      }
+    } else {
+      final n = int.tryParse(p) ?? 0;
+      if (n >= 1 && n <= maxPage) out.add(n);
+    }
+  }
+  return out.toList()..sort();
+}
+
+int pdfPageCountOf(String path) {
+  final doc = _pdfOpen(path.split('/').last, File(path).readAsBytesSync());
+  return _pdfPages(doc).length;
+}
+
+/// استخراج صفحات محددة (1-based) من PDF إلى ملف جديد بدون المساس بالأصل.
+int pdfExtractPages(String inPath, String displayName, List<int> pagesOneBased, String outPath) {
+  final f = File(inPath);
+  if (!f.existsSync()) throw PdfMergeError(displayName, 'مش موجود');
+  final doc = _pdfOpen(displayName, f.readAsBytesSync());
+  final pages = _pdfPages(doc);
+  final picked = <(_PdfRef, Map<String, Object?>)>[];
+  for (final n in pagesOneBased) {
+    if (n >= 1 && n <= pages.length) picked.add(pages[n - 1]);
+  }
+  if (picked.isEmpty) throw PdfMergeError(displayName, 'مفيش صفحات مطابقة');
+  final map = <_PdfRef, int>{};
+  var next = 3;
+  final refs = <_PdfRef>{...doc.offsets.keys, ...doc.compressedIn.keys};
+  for (final ref in refs) {
+    final o = _pdfLoadObj(doc, ref);
+    final v = o?.value;
+    if (v is Map) {
+      final t = v['Type'];
+      if (t is _PdfName && (t.v == 'ObjStm' || t.v == 'XRef')) continue;
+    }
+    map[ref] = next++;
+  }
+  final out = BytesBuilder();
+  final offsets = <int, int>{};
+  void writeObj(int num, String body, [List<int>? stream]) {
+    offsets[num] = out.length;
+    out.add('$num 0 obj\n'.codeUnits);
+    out.add(body.codeUnits);
+    if (stream != null) {
+      out.add('\nstream\n'.codeUnits);
+      out.add(stream);
+      out.add('\nendstream'.codeUnits);
+    }
+    out.add('\nendobj\n'.codeUnits);
+  }
+  out.add('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n'.codeUnits);
+  final pageDicts = {for (final (ref, page) in picked) ref: page};
+  final entries = map.entries.toList()..sort((a, b) => a.value.compareTo(b.value));
+  final local = {...map, const _PdfRef(-2, 0): 2};
+  for (final e in entries) {
+    final o = _pdfLoadObj(doc, e.key)!;
+    var v = o.value;
+    if (pageDicts.containsKey(e.key)) {
+      final page = {...pageDicts[e.key]!};
+      page['Type'] = const _PdfName('Page');
+      page['Parent'] = const _PdfRef(-2, 0);
+      v = page;
+    }
+    if (o.stream != null && v is Map) {
+      final dict = {...v.cast<String, Object?>(), 'Length': o.stream!.length};
+      writeObj(e.value, _pdfWriteValue(dict, local, doc), o.stream);
+    } else {
+      writeObj(e.value, _pdfWriteValue(v, local, doc));
+    }
+  }
+  final orderedNums = [for (final (ref, _) in picked) map[ref]!];
+  writeObj(2, '<< /Type /Pages /Kids [${orderedNums.map((n) => '$n 0 R').join(' ')}] /Count ${orderedNums.length} >>');
+  writeObj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  final xrefAt = out.length;
+  final sb = StringBuffer('xref\n0 $next\n0000000000 65535 f \n');
+  for (var i = 1; i < next; i++) {
+    sb.write('${(offsets[i] ?? 0).toString().padLeft(10, '0')} 00000 n \n');
+  }
+  sb.write('trailer\n<< /Size $next /Root 1 0 R >>\nstartxref\n$xrefAt\n%%EOF\n');
+  out.add(sb.toString().codeUnits);
+  File(outPath).writeAsBytesSync(out.toBytes(), flush: true);
+  return orderedNums.length;
+}
+
+Uint8List _a2rMd5(Uint8List data) {
+  const s = <int>[
+    7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+    5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+    4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+    6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21,
+  ];
+  const k = <int>[
+    0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
+    0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+    0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
+    0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+    0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
+    0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+    0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
+    0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391,
+  ];
+  final bitLen = data.length * 8;
+  final padLen = ((56 - (data.length + 1) % 64) + 64) % 64;
+  final msg = Uint8List(data.length + 1 + padLen + 8);
+  msg.setAll(0, data);
+  msg[data.length] = 0x80;
+  final bd = ByteData.view(msg.buffer);
+  bd.setUint32(msg.length - 8, bitLen & 0xffffffff, Endian.little);
+  bd.setUint32(msg.length - 4, (bitLen >> 32) & 0xffffffff, Endian.little);
+  var a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  final m = Uint32List(16);
+  for (var off = 0; off < msg.length; off += 64) {
+    for (var i = 0; i < 16; i++) { m[i] = bd.getUint32(off + i * 4, Endian.little); }
+    var a = a0, b = b0, c = c0, d = d0;
+    for (var i = 0; i < 64; i++) {
+      int f, g;
+      if (i < 16) {
+        f = (b & c) | ((~b & 0xffffffff) & d); g = i;
+      } else if (i < 32) {
+        f = (d & b) | ((~d & 0xffffffff) & c); g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        f = b ^ c ^ d; g = (3 * i + 5) % 16;
+      } else {
+        f = c ^ (b | (~d & 0xffffffff)); g = (7 * i) % 16;
+      }
+      final sum = (a + f + k[i] + m[g]) & 0xffffffff;
+      a = d; d = c; c = b;
+      b = (b + (((sum << s[i]) | (sum >> (32 - s[i]))) & 0xffffffff)) & 0xffffffff;
+    }
+    a0 = (a0 + a) & 0xffffffff;
+    b0 = (b0 + b) & 0xffffffff;
+    c0 = (c0 + c) & 0xffffffff;
+    d0 = (d0 + d) & 0xffffffff;
+  }
+  final out = Uint8List(16);
+  final obd = ByteData.view(out.buffer);
+  obd.setUint32(0, a0, Endian.little);
+  obd.setUint32(4, b0, Endian.little);
+  obd.setUint32(8, c0, Endian.little);
+  obd.setUint32(12, d0, Endian.little);
+  return out;
+}
+
+Uint8List _a2rRc4(Uint8List key, List<int> input) {
+  final st = List<int>.generate(256, (i) => i);
+  var j = 0;
+  for (var i = 0; i < 256; i++) {
+    j = (j + st[i] + key[i % key.length]) & 0xff;
+    final t = st[i]; st[i] = st[j]; st[j] = t;
+  }
+  final out = Uint8List(input.length);
+  var i = 0; j = 0;
+  for (var n = 0; n < input.length; n++) {
+    i = (i + 1) & 0xff;
+    j = (j + st[i]) & 0xff;
+    final t = st[i]; st[i] = st[j]; st[j] = t;
+    out[n] = input[n] ^ st[(st[i] + st[j]) & 0xff];
+  }
+  return out;
+}
+
+const _a2rPdfPad = <int>[
+  0x28,0xBF,0x4E,0x5E,0x4E,0x75,0x8A,0x41,0x64,0x00,0x4E,0x56,0xFF,0xFA,0x01,0x08,
+  0x2E,0x2E,0x00,0xB6,0xD0,0x68,0x3E,0x80,0x2F,0x0C,0xA9,0xFE,0x64,0x53,0x69,0x7A,
+];
+
+Uint8List _a2rPadPwd(String pwd) {
+  final raw = utf8.encode(pwd);
+  final out = Uint8List(32);
+  final n = raw.length < 32 ? raw.length : 32;
+  for (var i = 0; i < n; i++) { out[i] = raw[i]; }
+  for (var i = n; i < 32; i++) { out[i] = _a2rPdfPad[i - n]; }
+  return out;
+}
+
+Object? _a2rEncryptPdfVal(Object? v, Uint8List objKey) {
+  if (v is _PdfStr) return _PdfStr(_a2rRc4(objKey, v.bytes));
+  if (v is List) return [for (final e in v) _a2rEncryptPdfVal(e, objKey)];
+  if (v is Map) {
+    final m = <String, Object?>{};
+    v.forEach((k, val) => m[k.toString()] = _a2rEncryptPdfVal(val, objKey));
+    return m;
+  }
+  return v;
+}
+
+/// تشفير PDF بمعيار Standard Security V=2 R=3 (RC4-128) بدون أي حزمة خارجية.
+/// يفتح الملف بكلمة سر الملف ([userPassword]) بس — مفيش باسورد احتياطي موحّد.
+void pdfEncryptFile(
+  String inPath,
+  String outPath,
+  String userPassword,
+) {
+  final f = File(inPath);
+  if (!f.existsSync()) throw PdfMergeError(inPath.split('/').last, 'مش موجود');
+  final doc = _pdfOpen(inPath.split('/').last, f.readAsBytesSync());
+  final catalogRef = doc.root!;
+  final id = _a2rMd5(Uint8List.fromList(utf8.encode(
+      '${DateTime.now().microsecondsSinceEpoch}|$inPath|${f.lengthSync()}')));
+  const pVal = -4; // السماح بالطباعة
+  final userPad = _a2rPadPwd(userPassword);
+  final effOwner = userPassword; // القفل بكلمة سر الملف بس، من غير باسورد احتياطي
+  final ownerPad = _a2rPadPwd(effOwner);
+  var ok = _a2rMd5(ownerPad);
+  for (var r = 0; r < 50; r++) { ok = _a2rMd5(ok); }
+  var oVal = _a2rRc4(ok, userPad);
+  for (var r = 1; r <= 19; r++) {
+    oVal = _a2rRc4(Uint8List.fromList([for (final b in ok) b ^ r]), oVal);
+  }
+  final fk = BytesBuilder()..add(userPad)..add(oVal);
+  final pb = Uint8List(4);
+  ByteData.view(pb.buffer).setInt32(0, pVal, Endian.little);
+  fk.add(pb);
+  fk.add(id);
+  var fileKey = _a2rMd5(fk.toBytes());
+  for (var r = 0; r < 50; r++) { fileKey = _a2rMd5(fileKey); }
+  final ub = BytesBuilder()..add(_a2rPdfPad)..add(id);
+  var uHash = _a2rRc4(fileKey, _a2rMd5(ub.toBytes()));
+  for (var r = 1; r <= 19; r++) {
+    uHash = _a2rRc4(Uint8List.fromList([for (final b in fileKey) b ^ r]), uHash);
+  }
+  final uVal = Uint8List(32)..setRange(0, 16, uHash);
+
+  String hexOf(Uint8List b) => b.map((e) => e.toRadixString(16).padLeft(2, '0')).join();
+  Uint8List keyForObj(int objNum) {
+    final kb = BytesBuilder()
+      ..add(fileKey)
+      ..add([objNum & 0xff, (objNum >> 8) & 0xff, (objNum >> 16) & 0xff, 0, 0]);
+    return _a2rMd5(kb.toBytes());
+  }
+
+  final map = <_PdfRef, int>{};
+  var next = 1;
+  final refs = <_PdfRef>{...doc.offsets.keys, ...doc.compressedIn.keys};
+  for (final ref in refs) {
+    final o = _pdfLoadObj(doc, ref);
+    final v = o?.value;
+    if (v is Map) {
+      final t = v['Type'];
+      if (t is _PdfName && (t.v == 'ObjStm' || t.v == 'XRef')) continue;
+    }
+    map[ref] = next++;
+  }
+  final encObjNum = next++;
+  final out = BytesBuilder();
+  final offsets = <int, int>{};
+  void writeObj(int num, String body, [List<int>? stream]) {
+    offsets[num] = out.length;
+    out.add('$num 0 obj\n'.codeUnits);
+    out.add(body.codeUnits);
+    if (stream != null) {
+      out.add('\nstream\n'.codeUnits);
+      out.add(stream);
+      out.add('\nendstream'.codeUnits);
+    }
+    out.add('\nendobj\n'.codeUnits);
+  }
+  out.add('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n'.codeUnits);
+  final entries = map.entries.toList()..sort((a, b) => a.value.compareTo(b.value));
+  for (final e in entries) {
+    final o = _pdfLoadObj(doc, e.key)!;
+    final okObj = keyForObj(e.value);
+    final encVal = _a2rEncryptPdfVal(o.value, okObj);
+    if (o.stream != null && encVal is Map) {
+      final encStream = _a2rRc4(okObj, o.stream!);
+      final dict = {...encVal.cast<String, Object?>(), 'Length': encStream.length};
+      writeObj(e.value, _pdfWriteValue(dict, map, doc), encStream);
+    } else {
+      writeObj(e.value, _pdfWriteValue(encVal, map, doc));
+    }
+  }
+  writeObj(encObjNum,
+      '<< /Filter /Standard /V 2 /R 3 /Length 128 /P $pVal /O <${hexOf(oVal)}> /U <${hexOf(uVal)}> >>');
+  final xrefAt = out.length;
+  final sb = StringBuffer('xref\n0 $next\n0000000000 65535 f \n');
+  for (var i = 1; i < next; i++) {
+    sb.write('${(offsets[i] ?? 0).toString().padLeft(10, '0')} 00000 n \n');
+  }
+  final idHex = hexOf(id);
+  sb.write('trailer\n<< /Size $next /Root ${map[catalogRef]} 0 R /Encrypt $encObjNum 0 R /ID [<$idHex> <$idHex>] >>\nstartxref\n$xrefAt\n%%EOF\n');
+  out.add(sb.toString().codeUnits);
+  File(outPath).writeAsBytesSync(out.toBytes(), flush: true);
 }
 // <<< PDFMERGE
 
@@ -20733,6 +21234,9 @@ class LocalAdjust {
 /// القص والمنظور واللف. السمك نسبة من أطول ضلع فمبيتغيّرش مع اللف.
 /// الكتابة بتترسم على الناتج وقت الحفظ بس، والأصل (_base) مبيتلمسش،
 /// فتقدر تمسحها أو تتراجع عنها في أي وقت زي أي تعديل.
+/// قيمة مميزة للممحاة الذكية: تمسح البقعة/الصباع بلون الورقة المحيطة تلقائياً.
+const int kInkEraseColor = 0x00FFFFFF;
+
 class InkStroke {
   final int color;
   final double width;
@@ -22158,20 +22662,40 @@ Future<String> renderEditedPage(String path, String prefix, EditParams e,
       rgba = await _drawInk(rgba, fw, fh, e.ink, quad,
           angle * math.pi / 180, rw.toDouble(), rh.toDouble());
     }
-    final comp = Completer<ui.Image>();
-    ui.decodeImageFromPixels(rgba, fw, fh, ui.PixelFormat.rgba8888, comp.complete);
-    final outImg = await comp.future;
-    final png = await outImg.toByteData(format: ui.ImageByteFormat.png);
-    outImg.dispose();
-    if (png == null) throw Exception('تعذر حفظ الصورة');
-    AppLog.i('apply png ${png.lengthInBytes ~/ 1024}KB');
-    final jpg = await FlutterImageCompress.compressWithList(
-      png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
-      minWidth: fw,
-      minHeight: fh,
-      quality: await Store.jpegQuality(profile: profile),
-      format: CompressFormat.jpeg,
-    );
+    final jpegQ = await Store.jpegQuality(profile: profile);
+    Uint8List? jpg;
+    try {
+      final bmp = await compute(_rgbaToBmp, {'px': rgba, 'w': fw, 'h': fh});
+      final out = await FlutterImageCompress.compressWithList(
+        bmp,
+        minWidth: fw,
+        minHeight: fh,
+        quality: jpegQ,
+        format: CompressFormat.jpeg,
+      );
+      if (out.isNotEmpty) {
+        jpg = out;
+        AppLog.i('apply bmp ${out.length ~/ 1024}KB');
+      }
+    } catch (e, st) {
+      AppLog.e('apply.bmp', e, st);
+    }
+    if (jpg == null) {
+      final comp = Completer<ui.Image>();
+      ui.decodeImageFromPixels(rgba, fw, fh, ui.PixelFormat.rgba8888, comp.complete);
+      final outImg = await comp.future;
+      final png = await outImg.toByteData(format: ui.ImageByteFormat.png);
+      outImg.dispose();
+      if (png == null) throw Exception('تعذر حفظ الصورة');
+      AppLog.i('apply png ${png.lengthInBytes ~/ 1024}KB');
+      jpg = await FlutterImageCompress.compressWithList(
+        png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+        minWidth: fw,
+        minHeight: fh,
+        quality: jpegQ,
+        format: CompressFormat.jpeg,
+      );
+    }
     final dir = (await Store.outDir(prefix == 'ingest_'
             ? Store.kindForName(path.split('/').last)
             : Store.kindForName(prefix)))
@@ -22224,10 +22748,37 @@ Future<Uint8List> _drawInk(Uint8List rgba, int w, int h, List<InkStroke> ink,
   final rec = ui.PictureRecorder();
   final c = ui.Canvas(rec);
   c.drawImage(img, Offset.zero, ui.Paint());
+  ui.Color _samplePaperAt(List<Offset> pts) {
+    final rs = <int>[], gs = <int>[], bs = <int>[];
+    final step = math.max(1, pts.length ~/ 6);
+    for (var idx = 0; idx < pts.length; idx += step) {
+      final o = inkMapToOutput(pts[idx], quad, theta, rw, rh);
+      final cx = (o.dx * w).round().clamp(0, w - 1);
+      final cy = (o.dy * h).round().clamp(0, h - 1);
+      final rad = math.max(8, (math.max(w, h) * 0.018).round());
+      for (final d in [
+        Offset(-rad.toDouble(), -rad.toDouble()),
+        Offset(rad.toDouble(), -rad.toDouble()),
+        Offset(-rad.toDouble(), rad.toDouble()),
+        Offset(rad.toDouble(), rad.toDouble()),
+      ]) {
+        final sx = (cx + d.dx.round()).clamp(0, w - 1);
+        final sy = (cy + d.dy.round()).clamp(0, h - 1);
+        final i = (sy * w + sx) * 4;
+        rs.add(rgba[i]); gs.add(rgba[i + 1]); bs.add(rgba[i + 2]);
+      }
+    }
+    if (rs.isEmpty) return const ui.Color(0xFFFFFFFF);
+    rs.sort(); gs.sort(); bs.sort();
+    // ناخد الربع الفاتح (75%) عشان يتجنّب حبر النص أو ظل الصباع
+    final pick = ((rs.length - 1) * 0.75).round();
+    return ui.Color.fromARGB(255, rs[pick], gs[pick], bs[pick]);
+  }
   for (final st in ink) {
+    final isErase = st.color == kInkEraseColor;
     final paint = ui.Paint()
-      ..color = ui.Color(st.color)
-      ..strokeWidth = st.width * math.max(w, h)
+      ..color = isErase ? _samplePaperAt(st.points) : ui.Color(st.color)
+      ..strokeWidth = (isErase ? st.width * 2.2 : st.width) * math.max(w, h)
       ..strokeCap = ui.StrokeCap.round
       ..strokeJoin = ui.StrokeJoin.round
       ..style = ui.PaintingStyle.stroke;
@@ -22432,6 +22983,44 @@ class _EditorPageState extends State<EditorPage> {
   bool get _canRedo => _hi >= 0 && _hi < _hist.length - 1;
   bool _peek = false; // ضغط مطوّل على زر المقارنة = عرض الصورة الأصلية
   final Map<ScanFilter, List<double>> _favs = {};
+
+  /// تدوير تلقائي بالـ OCR لو السطور أغلبها رأسية (صورة جاية بالعرض من المعرض).
+  Future<void> _autoOrientByOcr() async {
+    final target = src ?? widget.path;
+    try {
+      final lines = await _ocrLinesOf(target).timeout(const Duration(seconds: 12), onTimeout: () => []);
+      if (!mounted) return;
+      if (lines.length < 3) {
+        snack(context, 'ما لقيناش نص كافي لتحديد الاتجاه');
+        return;
+      }
+      var horiz = 0, vert = 0;
+      for (final l in lines) {
+        final b = l.boundingBox;
+        if (b.width >= b.height * 1.3) {
+          horiz++;
+        } else if (b.height >= b.width * 1.3) {
+          vert++;
+        }
+      }
+      if (vert > horiz * 1.3) {
+        setState(() {
+          turns = (turns + 1) % 4;
+          quad = _turnCw(quad);
+          areas = [for (final a in areas) a.turned(true)];
+          ink = [for (final st in ink) st.turned(true)];
+        });
+        _mark();
+        await _loadView();
+        if (mounted) snack(context, 'اتعدل الاتجاه 90° حسب النص — تقدر تلفه أو تتراجع');
+      } else {
+        snack(context, 'اتجاه النص أفقي بالفعل');
+      }
+    } catch (e, st) {
+      AppLog.e('autoOrientByOcr', e, st);
+      if (mounted) snack(context, 'تعذر قراءة اتجاه النص');
+    }
+  }
 
   void _mark() {
     final sg = _sig();
@@ -23646,6 +24235,11 @@ class _EditorPageState extends State<EditorPage> {
                     },
               child: const Text('0°'),
             ),
+            IconButton.filledTonal(
+              tooltip: 'تعديل الاتجاه تلقائياً بالـ OCR',
+              icon: const Icon(Icons.screen_rotation_alt_rounded, size: 20),
+              onPressed: busy ? null : _autoOrientByOcr,
+            ),
           ]),
         ]);
       case 4:
@@ -23678,7 +24272,29 @@ class _EditorPageState extends State<EditorPage> {
             colorDot(0xFF111111, 'أسود'),
             const SizedBox(width: 12),
             colorDot(0xFFC62828, 'أحمر'),
-            const SizedBox(width: 20),
+            const SizedBox(width: 12),
+            InkWell(
+              onTap: busy ? null : () => setState(() => _inkColor = kInkEraseColor),
+              borderRadius: BorderRadius.circular(20),
+              child: Tooltip(
+                message: 'ممحاة خلفية (مسح صباع أو بقعة)',
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8F6F0),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                        color: _inkColor == kInkEraseColor ? kAccent : Colors.grey,
+                        width: _inkColor == kInkEraseColor ? 3 : 1),
+                  ),
+                  child: Icon(Icons.auto_fix_normal_rounded,
+                      size: 18,
+                      color: _inkColor == kInkEraseColor ? kAccent : Colors.black54),
+                ),
+              ),
+            ),
+            const SizedBox(width: 14),
             OutlinedButton.icon(
               onPressed: (busy || ink.isEmpty)
                   ? null
@@ -24241,9 +24857,10 @@ class _InkPainter extends CustomPainter {
     canvas.rotate(angle);
     canvas.translate(-s.width / 2, -s.height / 2);
     for (final st in strokes) {
+      final isErase = st.color == kInkEraseColor;
       final paint = Paint()
-        ..color = Color(st.color)
-        ..strokeWidth = st.width * math.max(s.width, s.height)
+        ..color = isErase ? const Color(0xD8FAF9F5) : Color(st.color)
+        ..strokeWidth = (isErase ? st.width * 2.2 : st.width) * math.max(s.width, s.height)
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round
         ..style = PaintingStyle.stroke;
@@ -27488,15 +28105,21 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       await _addIntoSelected(gallery: true);
       return;
     }
+    if (!_tryAcquireImagePick()) return;
     await markPickTarget('receipts');
     List<XFile> xs;
     try {
       xs = await ImagePicker().pickMultiImage(); // الأصل من غير تصغير أو إعادة ضغط
     } catch (e, st) {
+      if (e is PlatformException && e.code == 'already_active') {
+        AppLog.i('_addGallery already_active ignored');
+        return;
+      }
       AppLog.e('_addGallery', e, st);
       if (mounted) snack(context, 'تعذر فتح المعرض');
       return;
     } finally {
+      _releaseImagePick();
       await clearPickTarget();
     }
     if (xs.isEmpty || !mounted) return;
@@ -27601,15 +28224,21 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     String? raw;
     var enhanced = false;
     if (gallery) {
+      if (!_tryAcquireImagePick()) return null;
       await markPickTarget('receipts');
       try {
         final x = await ImagePicker().pickImage(source: ImageSource.gallery);
         raw = x?.path;
       } catch (e, st) {
+        if (e is PlatformException && e.code == 'already_active') {
+          AppLog.i('receipts.oneGallery already_active ignored');
+          return null;
+        }
         AppLog.e('receipts.oneGallery', e, st);
         if (mounted) snack(context, 'تعذر فتح المعرض');
         return null;
       } finally {
+        _releaseImagePick();
         await clearPickTarget();
       }
       _lastScanManual = true;
@@ -28497,6 +29126,10 @@ class ArchiveScreen extends StatefulWidget {
 class _ArchiveScreenState extends State<ArchiveScreen> {
   List<String> imgs = [];
   bool loaded = false;
+  bool _pdfLockEnabled = false;
+  final _searchCtrl = TextEditingController();
+  String _filter = 'all'; // all | pdf | img | sent
+  final Map<String, String> _ocrIndex = {};
 
   @override
   void initState() {
@@ -28504,9 +29137,30 @@ class _ArchiveScreenState extends State<ArchiveScreen> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
     final l = await Store.archive();
-    // الأحدث الأول (بتاريخ تعديل الملف)
+    final lockOn = await Store.pdfLockEnabled();
+    await _rcEnsureMetaCacheLoaded();
+    _ocrIndex.clear();
+    for (final e in _rcMetaCache.entries) {
+      final sep = e.key.indexOf('|');
+      final p = sep > 0 ? e.key.substring(0, sep) : e.key;
+      final txt = [
+        for (final row in e.value)
+          for (final k in ['card', 'amt', 'no', 'time', 'date'])
+            if (row[k] != null) '${row[k]}',
+      ].join(' ');
+      if (txt.isNotEmpty) {
+        _ocrIndex[p] = '${_ocrIndex[p] ?? ''} $txt'.trim();
+        _ocrIndex[p.split('/').last] = '${_ocrIndex[p.split('/').last] ?? ''} $txt'.trim();
+      }
+    }
     l.sort((a, b) {
       try {
         return File(b).lastModifiedSync().compareTo(File(a).lastModifiedSync());
@@ -28517,6 +29171,7 @@ class _ArchiveScreenState extends State<ArchiveScreen> {
     if (!mounted) return;
     setState(() {
       imgs = l;
+      _pdfLockEnabled = lockOn;
       loaded = true;
     });
   }
@@ -28541,10 +29196,149 @@ class _ArchiveScreenState extends State<ArchiveScreen> {
     }
   }
 
+  List<String> _filtered() {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return [
+      for (final p in imgs)
+        if (_match(p, q)) p,
+    ];
+  }
+
+  bool _match(String path, String q) {
+    final base = path.split('/').last.toLowerCase();
+    final isPdf = base.endsWith('.pdf');
+    final isSent = base.startsWith('sent_');
+    if (_filter == 'pdf' && !isPdf) return false;
+    if (_filter == 'img' && isPdf) return false;
+    if (_filter == 'sent' && !isSent) return false;
+    if (q.isEmpty) return true;
+    final ocr = '${_ocrIndex[path] ?? ''} ${_ocrIndex[path.split('/').last] ?? ''}'.toLowerCase();
+    return '$base ${_dateOf(path)} $ocr'.contains(q);
+  }
+
+  Future<void> _splitPdf(String pdfPath) async {
+    int total;
+    try {
+      total = pdfPageCountOf(pdfPath);
+    } catch (e) {
+      if (mounted) snack(context, 'تعذر قراءة الملف: ${errText(e)}');
+      return;
+    }
+    final ctrl = TextEditingController(text: total >= 2 ? '1-2' : '1');
+    String? raw;
+    try {
+      raw = await showDialog<String>(
+        context: context,
+        builder: (dc) => AlertDialog(
+          title: Text('تقسيم / استخراج صفحات (1–$total)'),
+          content: TextField(
+            controller: ctrl,
+            decoration: const InputDecoration(
+              labelText: 'أرقام الصفحات (مثلاً: 1, 3-5)',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dc), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(dc, ctrl.text), child: const Text('استخراج ومشاركة')),
+          ],
+        ),
+      );
+    } finally {
+      ctrl.dispose();
+    }
+    if (raw == null || !mounted) return;
+    final picked = parsePdfPageRanges(raw, total);
+    if (picked.isEmpty) {
+      snack(context, 'اكتب أرقام صفحات صحيحة من 1 إلى $total');
+      return;
+    }
+    try {
+      final dir = await Store.outDir('Receipts');
+      final now = DateTime.now();
+      var sub = Directory('${dir.path}/${Store.dateName(now)}/${Store.timeName(now)}');
+      var k = 2;
+      while (await sub.exists()) {
+        sub = Directory('${dir.path}/${Store.dateName(now)}/${Store.timeName(now)}_${k++}');
+      }
+      await sub.create(recursive: true);
+      final outPath = '${sub.path}/split_${pdfPath.split('/').last}';
+      final n = pdfExtractPages(pdfPath, pdfPath.split('/').last, picked, outPath);
+      await Store.archivePath(outPath);
+      if (!mounted) return;
+      snack(context, 'تم استخراج $n صفحة واتحفظ في «ملفاتي»');
+      await shareFiles(context, [outPath]);
+    } catch (e, st) {
+      AppLog.e('archive.splitPdf', e, st);
+      if (mounted) snack(context, 'تعذر تقسيم الملف: ${errText(e)}');
+    }
+  }
+
+  Future<void> _lockPdf(String pdfPath) async {
+    final ctrl = TextEditingController();
+    String? pwd;
+    try {
+      pwd = await showDialog<String>(
+        context: context,
+        builder: (dc) => AlertDialog(
+          title: const Text('حماية PDF بكلمة سر'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+              controller: ctrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'كلمة السر',
+                hintText: 'مثلاً: 2026',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'تنبيه: مفيش باسورد احتياطي — احتفظ بكلمة السر، من غيرها الملف مش هيتفتح.',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dc), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(dc, ctrl.text), child: const Text('قفل ومشاركة')),
+          ],
+        ),
+      );
+    } finally {
+      ctrl.dispose();
+    }
+    if (pwd == null || pwd.isEmpty || !mounted) return;
+    try {
+      final dir = await Store.outDir('Receipts');
+      final now = DateTime.now();
+      var sub = Directory('${dir.path}/${Store.dateName(now)}/${Store.timeName(now)}');
+      var k = 2;
+      while (await sub.exists()) {
+        sub = Directory('${dir.path}/${Store.dateName(now)}/${Store.timeName(now)}_${k++}');
+      }
+      await sub.create(recursive: true);
+      final outPath = '${sub.path}/locked_${pdfPath.split('/').last}';
+      pdfEncryptFile(pdfPath, outPath, pwd);
+      await Store.archivePath(outPath);
+      if (!mounted) return;
+      snack(context, 'تم قفل نسخة جديدة واتحفظت في «ملفاتي» — الأصل محفوظ بدون تغيير');
+      await shareFiles(context, [outPath]);
+    } catch (e, st) {
+      AppLog.e('archive.lockPdf', e, st);
+      if (mounted) snack(context, 'تعذر قفل الملف: ${errText(e)}');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final list = _filtered();
+    Widget chip(String id, String label) => ChoiceChip(
+          label: Text(label),
+          selected: _filter == id,
+          onSelected: (_) => setState(() => _filter = id),
+        );
     return Scaffold(
-      appBar: AppBar(title: Text('الأرشيف (${imgs.length})')),
+      appBar: AppBar(title: Text('الأرشيف (${list.length}/${imgs.length})')),
       body: !loaded
           ? const Center(child: CircularProgressIndicator())
           : imgs.isEmpty
@@ -28557,60 +29351,112 @@ class _ArchiveScreenState extends State<ArchiveScreen> {
                         style: TextStyle(fontSize: 15)),
                   ),
                 )
-              : ListView.builder(
-                  padding: const EdgeInsets.all(12),
-                  itemCount: imgs.length,
-                  itemBuilder: (_, i) {
-                    final path = imgs[i];
-                    return Card(
-                      shape: kCardShape,
-                      margin: const EdgeInsets.symmetric(vertical: 4),
-                      child: ListTile(
-                        leading: path.toLowerCase().endsWith('.pdf')
-                            ? const SizedBox(
-                                width: 48, height: 64, child: Icon(Icons.picture_as_pdf_rounded, size: 34))
-                            : ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: Image.file(File(path),
-                                    width: 48, height: 64, fit: BoxFit.cover, cacheWidth: 150),
+              : Column(children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                    child: TextField(
+                      controller: _searchCtrl,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        prefixIcon: const Icon(Icons.search_rounded),
+                        hintText: 'ابحث بالاسم أو التاريخ أو المبلغ أو آخر 4 أرقام...',
+                        isDense: true,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        suffixIcon: _searchCtrl.text.isEmpty
+                            ? null
+                            : IconButton(
+                                icon: const Icon(Icons.close_rounded),
+                                onPressed: () {
+                                  _searchCtrl.clear();
+                                  setState(() {});
+                                },
                               ),
-                        title: Text(path.toLowerCase().endsWith('.pdf')
-                            ? (path.split('/').last.startsWith('sent_')
-                                ? 'ملف PDF متبعت\n${_dateOf(path)}'
-                                : 'ملف PDF\n${_dateOf(path)}')
-                            : 'محفوظ\n${_dateOf(path)}'),
-                        subtitle: const Text('اضغط للمعاينة'),
-                        onTap: () => path.toLowerCase().endsWith('.pdf')
-                            ? OpenFilex.open(path)
-                            : Navigator.push(context, MaterialPageRoute(builder: (_) {
-                                final pics = [
-                                  for (final x in imgs)
-                                    if (!x.toLowerCase().endsWith('.pdf')) x
-                                ];
-                                return ZoomPage(
-                                    initialIndex: pics.indexOf(path),
-                                    pages: [for (final x in pics) Image.file(File(x))],
-                                    child: Image.file(File(path)));
-                              })),
-                        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                          if (!path.toLowerCase().endsWith('.pdf'))
-                            IconButton(
-                                tooltip: 'استخراج النص',
-                                icon: const Icon(Icons.text_snippet_outlined),
-                                onPressed: () => showOcrTextSheet(context, path)),
-                          IconButton(
-                              tooltip: 'مشاركة',
-                              icon: const Icon(Icons.share_rounded),
-                              onPressed: () => shareFiles(context, [path])),
-                          IconButton(
-                              tooltip: 'مسح',
-                              icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
-                              onPressed: () => _remove(path)),
-                        ]),
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  ),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    child: Row(children: [
+                      chip('all', 'الكل'),
+                      const SizedBox(width: 6),
+                      chip('pdf', 'PDF'),
+                      const SizedBox(width: 6),
+                      chip('img', 'صور'),
+                      const SizedBox(width: 6),
+                      chip('sent', 'متبعت'),
+                    ]),
+                  ),
+                  Expanded(
+                    child: list.isEmpty
+                        ? const Center(child: Text('مفيش نتائج مطابقة'))
+                        : ListView.builder(
+                            padding: const EdgeInsets.all(12),
+                            itemCount: list.length,
+                            itemBuilder: (_, i) {
+                              final path = list[i];
+                              final isPdf = path.toLowerCase().endsWith('.pdf');
+                              return Card(
+                                shape: kCardShape,
+                                margin: const EdgeInsets.symmetric(vertical: 4),
+                                child: ListTile(
+                                  leading: isPdf
+                                      ? const SizedBox(
+                                          width: 48, height: 64, child: Icon(Icons.picture_as_pdf_rounded, size: 34))
+                                      : ClipRRect(
+                                          borderRadius: BorderRadius.circular(8),
+                                          child: Image.file(File(path),
+                                              width: 48, height: 64, fit: BoxFit.cover, cacheWidth: 150),
+                                        ),
+                                  title: Text(isPdf
+                                      ? (path.split('/').last.startsWith('sent_')
+                                          ? 'ملف PDF متبعت\n${_dateOf(path)}'
+                                          : 'ملف PDF\n${_dateOf(path)}')
+                                      : 'محفوظ\n${_dateOf(path)}'),
+                                  subtitle: const Text('اضغط للمعاينة'),
+                                  onTap: () => isPdf
+                                      ? OpenFilex.open(path)
+                                      : Navigator.push(context, MaterialPageRoute(builder: (_) {
+                                          final pics = [
+                                            for (final x in imgs)
+                                              if (!x.toLowerCase().endsWith('.pdf')) x
+                                          ];
+                                          return ZoomPage(
+                                              initialIndex: pics.indexOf(path),
+                                              pages: [for (final x in pics) Image.file(File(x))],
+                                              child: Image.file(File(path)));
+                                        })),
+                                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                                    if (isPdf) ...[
+                                      IconButton(
+                                          tooltip: 'استخراج صفحات',
+                                          icon: const Icon(Icons.content_cut_rounded),
+                                          onPressed: () => _splitPdf(path)),
+                                      if (_pdfLockEnabled)
+                                        IconButton(
+                                            tooltip: 'قفل بكلمة سر',
+                                            icon: const Icon(Icons.lock_outline_rounded),
+                                            onPressed: () => _lockPdf(path)),
+                                    ] else
+                                      IconButton(
+                                          tooltip: 'استخراج النص',
+                                          icon: const Icon(Icons.text_snippet_outlined),
+                                          onPressed: () => showOcrTextSheet(context, path)),
+                                    IconButton(
+                                        tooltip: 'مشاركة',
+                                        icon: const Icon(Icons.share_rounded),
+                                        onPressed: () => shareFiles(context, [path])),
+                                    IconButton(
+                                        tooltip: 'مسح',
+                                        icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+                                        onPressed: () => _remove(path)),
+                                  ]),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ]),
     );
   }
 }
@@ -30684,6 +31530,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
   }
 
   Future<void> _addGallery({int? replaceAt, int limit = kScanMaxPages}) async {
+    if (!_tryAcquireImagePick()) return;
     await markPickTarget('scanner');
     List<XFile> xs;
     try {
@@ -30694,10 +31541,15 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
         xs = await ImagePicker().pickMultiImage(); // الزيادة عن الحد بتتشال في _addFiles
       }
     } catch (e, st) {
+      if (e is PlatformException && e.code == 'already_active') {
+        AppLog.i('scanner.gallery already_active ignored');
+        return;
+      }
       AppLog.e('scanner.gallery', e, st);
       if (mounted) snack(context, 'تعذر فتح المعرض');
       return;
     } finally {
+      _releaseImagePick();
       await clearPickTarget();
     }
     if (xs.isEmpty || !mounted) return;
@@ -31000,15 +31852,21 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
     String? raw;
     var enhanced = false;
     if (source == 3) {
+      if (!_tryAcquireImagePick()) return null;
       await markPickTarget('scanner');
       try {
         final x = await ImagePicker().pickImage(source: ImageSource.gallery);
         raw = x?.path;
       } catch (e, st) {
+        if (e is PlatformException && e.code == 'already_active') {
+          AppLog.i('scanner.oneGallery already_active ignored');
+          return null;
+        }
         AppLog.e('scanner.oneGallery', e, st);
         if (mounted) snack(context, 'تعذر فتح المعرض');
         return null;
       } finally {
+        _releaseImagePick();
         await clearPickTarget();
       }
       _lastScanManual = true;
