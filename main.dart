@@ -9106,9 +9106,6 @@ class Store {
   static Future<bool> trimMargins() async => (await _p).getBool('trim') ?? false;
   static Future<void> setTrimMargins(bool v) async => (await _p).setBool('trim', v);
 
-  /// تفعيل ميزة قفل ملفات الـ PDF بكلمة سر من الأرشيف (مقفول افتراضياً)
-  static Future<bool> pdfLockEnabled() async => (await _p).getBool('pdfLockEnabled') ?? false;
-  static Future<void> setPdfLockEnabled(bool v) async => (await _p).setBool('pdfLockEnabled', v);
 
   /// حجم الـ PDF: 0 كما هو، 1 مضغوط
   static Future<int> pdfSize() async => ((await _p).getInt('pdfSize') ?? 0).clamp(0, 1).toInt();
@@ -13962,7 +13959,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   PerfMode mode = PerfMode.balanced;
   int qual = 1, theme = 0, crop = 0, engine = 1, receiptEngine = 2, res = 0;
-  bool trim = false, pdfLock = false, slow = false;
+  bool trim = false, slow = false;
   String cameraDiagnostic = 'لم تُفتح كاميرا A2R بعد';
   String scannerDiagnostic = 'لم يُجرّب ماسح جوجل بعد';
   AppPalette palSel = AppPalette.gold;
@@ -13992,7 +13989,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final q = await Store.qualitySetting();
     final rs = await Store.resSetting();
     final tr = await Store.trimMargins();
-    final plk = await Store.pdfLockEnabled();
     final th = await Store.themeSetting();
     final pl = await Store.paletteSetting();
     final cr = await Store.autoCropSetting();
@@ -14011,7 +14007,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       qual = q;
       res = rs;
       trim = tr;
-      pdfLock = plk;
       theme = th;
       palSel = AppPalette.values[pl];
       crop = cr;
@@ -14362,16 +14357,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onChanged: (v) {
                         setState(() => trim = v);
                         Store.setTrimMargins(v);
-                      },
-                    ),
-                    SwitchListTile(
-                      secondary: const Icon(Icons.lock_outline_rounded),
-                      title: const Text('قفل PDF بكلمة سر'),
-                      subtitle: const Text('يظهر زر القفل في الأرشيف · القفل بكلمة سر الملف بس'),
-                      value: pdfLock,
-                      onChanged: (v) {
-                        setState(() => pdfLock = v);
-                        Store.setPdfLockEnabled(v);
                       },
                     ),
                   ]),
@@ -16429,7 +16414,7 @@ int pdfMergeFiles(List<(String, String)> inputs, String outPath) {
   return orderedPageNums.length;
 }
 
-// ───────── تقسيم PDF وحمايته بكلمة سر (بدون حزم إضافية) ─────────
+// ───────── تقسيم PDF (بدون حزم إضافية) ─────────
 /// تحليل نص نطاق صفحات زي "1, 3-5, 7" إلى أرقام 1-based مرتبة بدون تكرار.
 List<int> parsePdfPageRanges(String raw, int maxPage) {
   final out = <int>{};
@@ -16529,205 +16514,6 @@ int pdfExtractPages(String inPath, String displayName, List<int> pagesOneBased, 
   return orderedNums.length;
 }
 
-Uint8List _a2rMd5(Uint8List data) {
-  const s = <int>[
-    7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
-    5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
-    4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
-    6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21,
-  ];
-  const k = <int>[
-    0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
-    0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
-    0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
-    0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
-    0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
-    0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
-    0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
-    0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391,
-  ];
-  final bitLen = data.length * 8;
-  final padLen = ((56 - (data.length + 1) % 64) + 64) % 64;
-  final msg = Uint8List(data.length + 1 + padLen + 8);
-  msg.setAll(0, data);
-  msg[data.length] = 0x80;
-  final bd = ByteData.view(msg.buffer);
-  bd.setUint32(msg.length - 8, bitLen & 0xffffffff, Endian.little);
-  bd.setUint32(msg.length - 4, (bitLen >> 32) & 0xffffffff, Endian.little);
-  var a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
-  final m = Uint32List(16);
-  for (var off = 0; off < msg.length; off += 64) {
-    for (var i = 0; i < 16; i++) { m[i] = bd.getUint32(off + i * 4, Endian.little); }
-    var a = a0, b = b0, c = c0, d = d0;
-    for (var i = 0; i < 64; i++) {
-      int f, g;
-      if (i < 16) {
-        f = (b & c) | ((~b & 0xffffffff) & d); g = i;
-      } else if (i < 32) {
-        f = (d & b) | ((~d & 0xffffffff) & c); g = (5 * i + 1) % 16;
-      } else if (i < 48) {
-        f = b ^ c ^ d; g = (3 * i + 5) % 16;
-      } else {
-        f = c ^ (b | (~d & 0xffffffff)); g = (7 * i) % 16;
-      }
-      final sum = (a + f + k[i] + m[g]) & 0xffffffff;
-      a = d; d = c; c = b;
-      b = (b + (((sum << s[i]) | (sum >> (32 - s[i]))) & 0xffffffff)) & 0xffffffff;
-    }
-    a0 = (a0 + a) & 0xffffffff;
-    b0 = (b0 + b) & 0xffffffff;
-    c0 = (c0 + c) & 0xffffffff;
-    d0 = (d0 + d) & 0xffffffff;
-  }
-  final out = Uint8List(16);
-  final obd = ByteData.view(out.buffer);
-  obd.setUint32(0, a0, Endian.little);
-  obd.setUint32(4, b0, Endian.little);
-  obd.setUint32(8, c0, Endian.little);
-  obd.setUint32(12, d0, Endian.little);
-  return out;
-}
-
-Uint8List _a2rRc4(Uint8List key, List<int> input) {
-  final st = List<int>.generate(256, (i) => i);
-  var j = 0;
-  for (var i = 0; i < 256; i++) {
-    j = (j + st[i] + key[i % key.length]) & 0xff;
-    final t = st[i]; st[i] = st[j]; st[j] = t;
-  }
-  final out = Uint8List(input.length);
-  var i = 0; j = 0;
-  for (var n = 0; n < input.length; n++) {
-    i = (i + 1) & 0xff;
-    j = (j + st[i]) & 0xff;
-    final t = st[i]; st[i] = st[j]; st[j] = t;
-    out[n] = input[n] ^ st[(st[i] + st[j]) & 0xff];
-  }
-  return out;
-}
-
-const _a2rPdfPad = <int>[
-  0x28,0xBF,0x4E,0x5E,0x4E,0x75,0x8A,0x41,0x64,0x00,0x4E,0x56,0xFF,0xFA,0x01,0x08,
-  0x2E,0x2E,0x00,0xB6,0xD0,0x68,0x3E,0x80,0x2F,0x0C,0xA9,0xFE,0x64,0x53,0x69,0x7A,
-];
-
-Uint8List _a2rPadPwd(String pwd) {
-  final raw = utf8.encode(pwd);
-  final out = Uint8List(32);
-  final n = raw.length < 32 ? raw.length : 32;
-  for (var i = 0; i < n; i++) { out[i] = raw[i]; }
-  for (var i = n; i < 32; i++) { out[i] = _a2rPdfPad[i - n]; }
-  return out;
-}
-
-Object? _a2rEncryptPdfVal(Object? v, Uint8List objKey) {
-  if (v is _PdfStr) return _PdfStr(_a2rRc4(objKey, v.bytes));
-  if (v is List) return [for (final e in v) _a2rEncryptPdfVal(e, objKey)];
-  if (v is Map) {
-    final m = <String, Object?>{};
-    v.forEach((k, val) => m[k.toString()] = _a2rEncryptPdfVal(val, objKey));
-    return m;
-  }
-  return v;
-}
-
-/// تشفير PDF بمعيار Standard Security V=2 R=3 (RC4-128) بدون أي حزمة خارجية.
-/// يفتح الملف بكلمة سر الملف ([userPassword]) بس — مفيش باسورد احتياطي موحّد.
-void pdfEncryptFile(
-  String inPath,
-  String outPath,
-  String userPassword,
-) {
-  final f = File(inPath);
-  if (!f.existsSync()) throw PdfMergeError(inPath.split('/').last, 'مش موجود');
-  final doc = _pdfOpen(inPath.split('/').last, f.readAsBytesSync());
-  final catalogRef = doc.root!;
-  final id = _a2rMd5(Uint8List.fromList(utf8.encode(
-      '${DateTime.now().microsecondsSinceEpoch}|$inPath|${f.lengthSync()}')));
-  const pVal = -4; // السماح بالطباعة
-  final userPad = _a2rPadPwd(userPassword);
-  final effOwner = userPassword; // القفل بكلمة سر الملف بس، من غير باسورد احتياطي
-  final ownerPad = _a2rPadPwd(effOwner);
-  var ok = _a2rMd5(ownerPad);
-  for (var r = 0; r < 50; r++) { ok = _a2rMd5(ok); }
-  var oVal = _a2rRc4(ok, userPad);
-  for (var r = 1; r <= 19; r++) {
-    oVal = _a2rRc4(Uint8List.fromList([for (final b in ok) b ^ r]), oVal);
-  }
-  final fk = BytesBuilder()..add(userPad)..add(oVal);
-  final pb = Uint8List(4);
-  ByteData.view(pb.buffer).setInt32(0, pVal, Endian.little);
-  fk.add(pb);
-  fk.add(id);
-  var fileKey = _a2rMd5(fk.toBytes());
-  for (var r = 0; r < 50; r++) { fileKey = _a2rMd5(fileKey); }
-  final ub = BytesBuilder()..add(_a2rPdfPad)..add(id);
-  var uHash = _a2rRc4(fileKey, _a2rMd5(ub.toBytes()));
-  for (var r = 1; r <= 19; r++) {
-    uHash = _a2rRc4(Uint8List.fromList([for (final b in fileKey) b ^ r]), uHash);
-  }
-  final uVal = Uint8List(32)..setRange(0, 16, uHash);
-
-  String hexOf(Uint8List b) => b.map((e) => e.toRadixString(16).padLeft(2, '0')).join();
-  Uint8List keyForObj(int objNum) {
-    final kb = BytesBuilder()
-      ..add(fileKey)
-      ..add([objNum & 0xff, (objNum >> 8) & 0xff, (objNum >> 16) & 0xff, 0, 0]);
-    return _a2rMd5(kb.toBytes());
-  }
-
-  final map = <_PdfRef, int>{};
-  var next = 1;
-  final refs = <_PdfRef>{...doc.offsets.keys, ...doc.compressedIn.keys};
-  for (final ref in refs) {
-    final o = _pdfLoadObj(doc, ref);
-    final v = o?.value;
-    if (v is Map) {
-      final t = v['Type'];
-      if (t is _PdfName && (t.v == 'ObjStm' || t.v == 'XRef')) continue;
-    }
-    map[ref] = next++;
-  }
-  final encObjNum = next++;
-  final out = BytesBuilder();
-  final offsets = <int, int>{};
-  void writeObj(int num, String body, [List<int>? stream]) {
-    offsets[num] = out.length;
-    out.add('$num 0 obj\n'.codeUnits);
-    out.add(body.codeUnits);
-    if (stream != null) {
-      out.add('\nstream\n'.codeUnits);
-      out.add(stream);
-      out.add('\nendstream'.codeUnits);
-    }
-    out.add('\nendobj\n'.codeUnits);
-  }
-  out.add('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n'.codeUnits);
-  final entries = map.entries.toList()..sort((a, b) => a.value.compareTo(b.value));
-  for (final e in entries) {
-    final o = _pdfLoadObj(doc, e.key)!;
-    final okObj = keyForObj(e.value);
-    final encVal = _a2rEncryptPdfVal(o.value, okObj);
-    if (o.stream != null && encVal is Map) {
-      final encStream = _a2rRc4(okObj, o.stream!);
-      final dict = {...encVal.cast<String, Object?>(), 'Length': encStream.length};
-      writeObj(e.value, _pdfWriteValue(dict, map, doc), encStream);
-    } else {
-      writeObj(e.value, _pdfWriteValue(encVal, map, doc));
-    }
-  }
-  writeObj(encObjNum,
-      '<< /Filter /Standard /V 2 /R 3 /Length 128 /P $pVal /O <${hexOf(oVal)}> /U <${hexOf(uVal)}> >>');
-  final xrefAt = out.length;
-  final sb = StringBuffer('xref\n0 $next\n0000000000 65535 f \n');
-  for (var i = 1; i < next; i++) {
-    sb.write('${(offsets[i] ?? 0).toString().padLeft(10, '0')} 00000 n \n');
-  }
-  final idHex = hexOf(id);
-  sb.write('trailer\n<< /Size $next /Root ${map[catalogRef]} 0 R /Encrypt $encObjNum 0 R /ID [<$idHex> <$idHex>] >>\nstartxref\n$xrefAt\n%%EOF\n');
-  out.add(sb.toString().codeUnits);
-  File(outPath).writeAsBytesSync(out.toBytes(), flush: true);
-}
 // <<< PDFMERGE
 
 class OpenedFiles {
@@ -29126,7 +28912,6 @@ class ArchiveScreen extends StatefulWidget {
 class _ArchiveScreenState extends State<ArchiveScreen> {
   List<String> imgs = [];
   bool loaded = false;
-  bool _pdfLockEnabled = false;
   final _searchCtrl = TextEditingController();
   String _filter = 'all'; // all | pdf | img | sent
   final Map<String, String> _ocrIndex = {};
@@ -29145,7 +28930,6 @@ class _ArchiveScreenState extends State<ArchiveScreen> {
 
   Future<void> _load() async {
     final l = await Store.archive();
-    final lockOn = await Store.pdfLockEnabled();
     await _rcEnsureMetaCacheLoaded();
     _ocrIndex.clear();
     for (final e in _rcMetaCache.entries) {
@@ -29171,7 +28955,6 @@ class _ArchiveScreenState extends State<ArchiveScreen> {
     if (!mounted) return;
     setState(() {
       imgs = l;
-      _pdfLockEnabled = lockOn;
       loaded = true;
     });
   }
@@ -29271,61 +29054,6 @@ class _ArchiveScreenState extends State<ArchiveScreen> {
     } catch (e, st) {
       AppLog.e('archive.splitPdf', e, st);
       if (mounted) snack(context, 'تعذر تقسيم الملف: ${errText(e)}');
-    }
-  }
-
-  Future<void> _lockPdf(String pdfPath) async {
-    final ctrl = TextEditingController();
-    String? pwd;
-    try {
-      pwd = await showDialog<String>(
-        context: context,
-        builder: (dc) => AlertDialog(
-          title: const Text('حماية PDF بكلمة سر'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(
-              controller: ctrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'كلمة السر',
-                hintText: 'مثلاً: 2026',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'تنبيه: مفيش باسورد احتياطي — احتفظ بكلمة السر، من غيرها الملف مش هيتفتح.',
-              style: TextStyle(fontSize: 12, color: Colors.grey),
-            ),
-          ]),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dc), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(dc, ctrl.text), child: const Text('قفل ومشاركة')),
-          ],
-        ),
-      );
-    } finally {
-      ctrl.dispose();
-    }
-    if (pwd == null || pwd.isEmpty || !mounted) return;
-    try {
-      final dir = await Store.outDir('Receipts');
-      final now = DateTime.now();
-      var sub = Directory('${dir.path}/${Store.dateName(now)}/${Store.timeName(now)}');
-      var k = 2;
-      while (await sub.exists()) {
-        sub = Directory('${dir.path}/${Store.dateName(now)}/${Store.timeName(now)}_${k++}');
-      }
-      await sub.create(recursive: true);
-      final outPath = '${sub.path}/locked_${pdfPath.split('/').last}';
-      pdfEncryptFile(pdfPath, outPath, pwd);
-      await Store.archivePath(outPath);
-      if (!mounted) return;
-      snack(context, 'تم قفل نسخة جديدة واتحفظت في «ملفاتي» — الأصل محفوظ بدون تغيير');
-      await shareFiles(context, [outPath]);
-    } catch (e, st) {
-      AppLog.e('archive.lockPdf', e, st);
-      if (mounted) snack(context, 'تعذر قفل الملف: ${errText(e)}');
     }
   }
 
@@ -29432,11 +29160,6 @@ class _ArchiveScreenState extends State<ArchiveScreen> {
                                           tooltip: 'استخراج صفحات',
                                           icon: const Icon(Icons.content_cut_rounded),
                                           onPressed: () => _splitPdf(path)),
-                                      if (_pdfLockEnabled)
-                                        IconButton(
-                                            tooltip: 'قفل بكلمة سر',
-                                            icon: const Icon(Icons.lock_outline_rounded),
-                                            onPressed: () => _lockPdf(path)),
                                     ] else
                                       IconButton(
                                           tooltip: 'استخراج النص',
