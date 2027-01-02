@@ -6399,6 +6399,105 @@ Future<Tag?> signatureStrip(double width) async {
   }
 }
 
+String _sigOnlyKey = '';
+Tag? _sigOnlyCache;
+Future<Tag?>? _sigOnlyPreviewFuture;
+
+/// التوقيع لوحده من غير الشريط الأبيض: لصفحة ملف اتفتح من بره (واتساب)
+/// وبتظهر زي ما هي — التوقيع بيتحط صغير تحت على الشمال فوق الصفحة نفسها،
+/// من غير شريط أبيض يزود طولها أو يتراكم كل مرة الملف يتفتح ويتبعت.
+/// التوقيع نفسه ما بيتلغيش أبداً.
+Future<Tag?> signatureOnly(double width) async {
+  try {
+    if (width <= 0) return null;
+    final key = 'only|${width.round()}';
+    if (key == _sigOnlyKey) return _sigOnlyCache;
+    final img = await decodeImage(outSignatureBytes(), maxWidth: 900);
+    try {
+      final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bd == null) return null;
+      final px = _packedRgba(bd, img.width, img.height);
+      final iw = img.width, ih = img.height;
+      var x0 = iw, y0 = ih, x1 = -1, y1 = -1;
+      for (var y = 0; y < ih; y += 2) {
+        for (var x = 0; x < iw; x += 2) {
+          final j = (y * iw + x) * 4;
+          if (px[j + 3] < 10) continue;
+          final lum = (px[j] * 54 + px[j + 1] * 183 + px[j + 2] * 19) >> 8;
+          if (lum > 245) continue;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+      if (x1 < x0 || y1 < y0) return null;
+      final twI = x1 - x0 + 1, thI = y1 - y0 + 1;
+      final sigW = width * 0.11;
+      final sigH = sigW * thI / twI;
+      // الأبيض حوالين التوقيع بيبقى شفاف (الشفافية على قد غمقان البكسل)،
+      // فبيظهر التوقيع بس فوق الصفحة من غير مربع أبيض.
+      final crop = Uint8List(twI * thI * 4);
+      for (var y = 0; y < thI; y++) {
+        for (var x = 0; x < twI; x++) {
+          final si = ((y0 + y) * iw + x0 + x) * 4;
+          final di = (y * twI + x) * 4;
+          final lum = (px[si] * 54 + px[si + 1] * 183 + px[si + 2] * 19) >> 8;
+          crop[di] = px[si];
+          crop[di + 1] = px[si + 1];
+          crop[di + 2] = px[si + 2];
+          crop[di + 3] = lum > 245 ? 0 : math.min(255, (255 - lum) * 2);
+        }
+      }
+      final comp = Completer<ui.Image>();
+      ui.decodeImageFromPixels(crop, twI, thI, ui.PixelFormat.rgba8888, comp.complete);
+      final sigImg = await comp.future;
+      final rec = ui.PictureRecorder();
+      final c = Canvas(rec, Rect.fromLTWH(0, 0, sigW, sigH));
+      c.drawImageRect(
+          sigImg,
+          Rect.fromLTWH(0, 0, twI.toDouble(), thI.toDouble()),
+          Rect.fromLTWH(0, 0, sigW, sigH),
+          Paint()..filterQuality = FilterQuality.high);
+      sigImg.dispose();
+      final out = await rec.endRecording().toImage(sigW.ceil(), sigH.ceil());
+      final png = await out.toByteData(format: ui.ImageByteFormat.png);
+      out.dispose();
+      if (png == null) return null;
+      final tag = Tag(_bytesOf(png), sigW, sigH);
+      _sigOnlyKey = key;
+      _sigOnlyCache = tag;
+      return tag;
+    } finally {
+      img.dispose();
+    }
+  } catch (e, st) {
+    AppLog.e('signatureOnly', e, st);
+    return null;
+  }
+}
+
+/// التوقيع بس للمعاينة (من غير شريط): عرضه ١١٪ من عرض الصورة.
+class SignatureOnlyPreview extends StatelessWidget {
+  final double width;
+  const SignatureOnlyPreview({super.key, required this.width});
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Tag?>(
+        future: _sigOnlyPreviewFuture ??= signatureOnly(1000),
+        builder: (_, snap) {
+          final sig = snap.data;
+          if (sig == null) {
+            return SizedBox(width: width * 0.11, height: width * 0.065);
+          }
+          return Image.memory(sig.png,
+              width: width * sig.w / 1000,
+              height: width * sig.h / 1000,
+              fit: BoxFit.fill,
+              gaplessPlayback: true);
+        },
+      );
+}
+
 /// بيضيف شريط التوقيع المدمج تحت صورة جاهزة (للمشاركة/السكانر).
 /// التركيب على المعالج صف صف زي باقي المخرجات، مش برسم صورة كاملة
 /// على كارت الشاشة: الرسم الكبير كان ممكن يطلّع الصورة كلها نويز على
@@ -6441,6 +6540,41 @@ Future<Uint8List> addSignatureStrip(Uint8List bytes, {int q = 95}) async {
     } catch (e, st) {
       lastErr = e;
       AppLog.e('addSignatureStrip maxSide=$maxSide', e, st);
+    } finally {
+      if (!handedOff) img?.dispose();
+    }
+  }
+  throw Exception('تعذر إضافة التوقيع للصورة: $lastErr');
+}
+
+/// بيحط التوقيع بس صغير تحت على الشمال فوق صورة جاهزة، من غير شريط
+/// أبيض ومن غير ما يزود طولها (صفحة ملف اتفتح من بره وبتظهر زي ما هي).
+/// لو فشل بمقاس كامل بيعيد بمقاس أصغر، ومبيرجعش صورة من غير توقيع بصمت.
+Future<Uint8List> addSignatureOnly(Uint8List bytes, {int q = 95}) async {
+  Object? lastErr;
+  final sz = await imageSize(bytes);
+  for (final maxSide in <int>[3000, 2400, 1800]) {
+    ui.Image? img;
+    var handedOff = false;
+    try {
+      img = await decodeImage(bytes, maxWidth: _capWidthForLongest(sz.w, sz.h, maxSide));
+      final sig = await signatureOnly(img.width.toDouble());
+      if (sig == null) throw Exception('تعذر رسم التوقيع');
+      final pad = math.max(4.0, img.width * 0.012).round();
+      handedOff = true; // _composeEncode بيقفل الصورة بنفسه
+      return await _composeEncode(img, sig,
+          ow: img.width,
+          oh: img.height,
+          ix: 0,
+          iy: 0,
+          tx: pad,
+          ty: math.max(0, img.height - sig.h.ceil() - pad),
+          q: math.min(q, 85),
+          label: 'sigOnly',
+          sourceBytes: bytes);
+    } catch (e, st) {
+      lastErr = e;
+      AppLog.e('addSignatureOnly maxSide=$maxSide', e, st);
     } finally {
       if (!handedOff) img?.dispose();
     }
@@ -7079,8 +7213,11 @@ Future<Uint8List> _composeEncode(ui.Image img, Tag tag,
 /// layout 2: الورقة فوق الصورة في المكان اللي الموظف اختاره.
 Future<Uint8List> composeBatch(String path, Session s) async {
   final src = await File(path).readAsBytes();
-  if (await Store.tagHidden(path)) {
-    return addSignatureStrip(src); // من غير ورقة جديدة، والتوقيع في شريطه تحت
+  if (await Store.asIs(path)) {
+    return addSignatureOnly(src); // صورة ملف زي ما هي: التوقيع بس، من غير شريط
+  }
+  if (await Store.noTag(path)) {
+    return addSignatureStrip(src); // الورقة مقفولة بإيد الموظف: التوقيع في شريطه تحت
   }
   final layout = await Store.batchLayout();
   final sz = await imageSize(src);
@@ -7959,7 +8096,8 @@ Future<String> sysShareCopy(String path, Session s) async {
 Future<Uint8List> composeReceiptImage(String path, Session s,
     {int? page, int? pages}) async {
   final src = await File(path).readAsBytes();
-  if (await Store.tagHidden(path)) return addSignatureStrip(src);
+  if (await Store.asIs(path)) return addSignatureOnly(src); // صفحة ملف زي ما هي: التوقيع بس
+  if (await Store.noTag(path)) return addSignatureStrip(src);
   final sz = await imageSize(src);
   final maxSide = getMaxSide(await Store.perfMode(), profile: ImageQualityProfile.receipts);
   final q = await Store.jpegQuality(profile: ImageQualityProfile.receipts);
@@ -8478,8 +8616,15 @@ Future<File> buildReceiptsPdf(Session s, List<String> receipts,
         th = pageW * pTag.h / 1000;
         bandH = th + pad * 2;
       }
-      // التوقيع جوه الورقة تحت على اليمين؛ الشريط تحت بس لو الورقة مخفية
-      final sig = hide ? await signatureStrip(1000) : null;
+      // التوقيع جوه الورقة تحت على اليمين؛ الشريط تحت بس لو الموظف قفل
+      // الورقة بإيده، وصفحة الملف اللي زي ما هي عليها التوقيع بس فوقها
+      // من غير شريط يزود طول الصفحة.
+      final sigOnlyPage = hide && await Store.asIs(receipts[i]);
+      final sig = hide && !sigOnlyPage ? await signatureStrip(1000) : null;
+      final sigOnly = sigOnlyPage ? await signatureOnly(1000) : null;
+      if (sigOnlyPage && sigOnly == null) {
+        throw Exception('تعذر رسم التوقيع');
+      }
       final sigH = sig == null ? 0.0 : pageW * sig.h / 1000;
       final pageH = (hide ? 0.0 : bandH) + imgH + sigH + 1;
       final image = pw.MemoryImage(bytes);
@@ -8494,7 +8639,19 @@ Future<File> buildReceiptsPdf(Session s, List<String> receipts,
               alignment: pw.Alignment.center,
               child: pw.Image(pTagImg, width: tw, height: th),
             ),
-          pw.Image(image, width: pageW, height: imgH),
+          if (sigOnly != null)
+            pw.Stack(children: [
+              pw.Image(image, width: pageW, height: imgH),
+              pw.Positioned(
+                left: pad,
+                top: imgH - pageW * sigOnly.h / 1000 - pad,
+                child: pw.Image(pw.MemoryImage(sigOnly.png),
+                    width: pageW * sigOnly.w / 1000,
+                    height: pageW * sigOnly.h / 1000),
+              ),
+            ])
+          else
+            pw.Image(image, width: pageW, height: imgH),
           if (sig != null)
             pw.Image(pw.MemoryImage(sig.png), width: pageW, height: sigH),
         ]),
@@ -12904,6 +13061,7 @@ class TaggedImage extends StatelessWidget {
   final double? aspect;
   final ValueChanged<TagPos>? onChanged;
   final bool showTag;
+  final bool sigOnly; // صورة ملف زي ما هي: التوقيع بس فوقها، من غير شريط
   final double zoom;
   const TaggedImage(
       {super.key,
@@ -12913,6 +13071,7 @@ class TaggedImage extends StatelessWidget {
       this.aspect,
       this.onChanged,
       this.showTag = true,
+      this.sigOnly = false,
       this.zoom = 1});
 
   @override
@@ -12951,6 +13110,11 @@ class TaggedImage extends StatelessWidget {
                 width: cw, fit: BoxFit.fitWidth, cacheWidth: 1000, errorBuilder: err);
         final stack = Stack(clipBehavior: Clip.hardEdge, children: [
           img,
+          if (!showTag && sigOnly)
+            Positioned(
+                left: cw * 0.012,
+                bottom: cw * 0.012,
+                child: SignatureOnlyPreview(width: cw)),
           if (showTag)
             Positioned(
                 left: pos.cx * cw - dw / 2,
@@ -13249,6 +13413,7 @@ class ReceiptPreview extends StatefulWidget {
   final Tag tag;
   final int cacheWidth;
   final bool showTag;
+  final bool sigOnly; // صفحة ملف زي ما هي: التوقيع بس فوقها، من غير شريط تحت
   final bool bottom; // الشريط تحت الصورة بدل فوقها
   /// لو متحدد: الورقة بنسبة من عرض الصورة (زي ما بتتركب في الباتش) وملزوقة في الصورة،
   /// والـ tag بيكون نسخة مرجعية بتتكبّر وتتصغّر فوراً من غير إعادة رسم.
@@ -13259,6 +13424,7 @@ class ReceiptPreview extends StatefulWidget {
       required this.tag,
       this.cacheWidth = kMaxSide,
       this.showTag = true,
+      this.sigOnly = false,
       this.bottom = false,
       this.bandScale});
   @override
@@ -13297,9 +13463,18 @@ class _ReceiptPreviewState extends State<ReceiptPreview> {
             );
             return Column(mainAxisSize: MainAxisSize.min, children: [
               if (!bottom && showTag) band,
-              pic,
+              if (!showTag && widget.sigOnly)
+                Stack(children: [
+                  pic,
+                  Positioned(
+                      left: cw * 0.012,
+                      bottom: cw * 0.012,
+                      child: SignatureOnlyPreview(width: cw)),
+                ])
+              else
+                pic,
               if (bottom && showTag) band,
-              if (!showTag) SignatureStripPreview(width: cw),
+              if (!showTag && !widget.sigOnly) SignatureStripPreview(width: cw),
             ]);
           }
           final tw = cw * k;
@@ -13317,9 +13492,18 @@ class _ReceiptPreviewState extends State<ReceiptPreview> {
               width: full, color: Colors.white, alignment: Alignment.center, child: pic);
           return Column(mainAxisSize: MainAxisSize.min, children: [
             if (!bottom && showTag) band,
-            picBox,
+            if (!showTag && widget.sigOnly)
+              Stack(children: [
+                picBox,
+                Positioned(
+                    left: (full - cw) / 2 + cw * 0.012,
+                    bottom: cw * 0.012,
+                    child: SignatureOnlyPreview(width: cw)),
+              ])
+            else
+              picBox,
             if (bottom && showTag) band,
-            if (!showTag) SignatureStripPreview(width: full),
+            if (!showTag && !widget.sigOnly) SignatureStripPreview(width: full),
           ]);
     });
   }
@@ -19513,6 +19697,7 @@ class _BatchScreenState extends State<BatchScreen> {
   double? aspect;
   bool busy = false;
   bool noTag = false; // الصورة دي من غير ورقة بيانات
+  bool sigOnly = false; // صورة ملف زي ما هي: التوقيع بس فوقها، من غير شريط
   bool kept = false; // الصورة دي محفوظة للأرشيف بعد الإرسال
   final _panelKey = GlobalKey<_BatchInfoPanelState>();
   bool _keepSys = false; // B7: الموظف اختار يعيد ورقة الباتش بس ويسيب صورة السيستم
@@ -19784,6 +19969,8 @@ class _BatchScreenState extends State<BatchScreen> {
     } else {
       await Store.showTag(path);
     }
+    final so = await Store.asIs(path);
+    if (mounted) setState(() => sigOnly = so);
   }
 
   Future<void> _init() async {
@@ -19866,11 +20053,13 @@ class _BatchScreenState extends State<BatchScreen> {
       final p = fitTagPos(p0, t, a);
       if (p.cx != p0.cx || p.cy != p0.cy) await Store.setPosFor(path, p);
       final nt = await Store.tagHidden(path); // صورة ملف مفتوح: زي ما هي من غير ورقة جديدة
+      final so = await Store.asIs(path);
       final kp = await Store.isKept(path);
       if (!mounted) return;
       _viewTc.value = Matrix4.identity();
       setState(() {
         noTag = nt;
+        sigOnly = so;
         kept = kp;
         tag = t;
         img = path;
@@ -20938,6 +21127,7 @@ class _BatchScreenState extends State<BatchScreen> {
                               pos: pos!,
                               aspect: aspect,
                               showTag: !noTag,
+                              sigOnly: sigOnly,
                               zoom: _viewTc.value.getMaxScaleOnAxis(),
                               onChanged: noTag ? null : _set),
                         ),
@@ -24728,6 +24918,7 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
   Tag? tag;
   List<Tag> pageTags = [];
   final Set<String> noTags = {};
+  final Set<String> asIsPages = {}; // صفحات ملف زي ما هي: التوقيع بس، من غير شريط
   bool busy = false;
   bool shared = false; // اتبعت PDF أو الصور فعلاً
   String? progress;
@@ -24748,8 +24939,10 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
       final t = await receiptTag(1000, widget.session);
       final pts = await receiptPageTags(widget.session, widget.imgs.length);
       final nts = <String>{};
+      final ais = <String>{};
       for (final x in widget.imgs) {
         if (await Store.tagHidden(x)) nts.add(x);
+        if (await Store.asIs(x)) ais.add(x);
       }
       final sz = await _pdf.exists() ? await _pdf.length() : null;
       final isComp = false;
@@ -24762,6 +24955,9 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
         noTags
           ..clear()
           ..addAll(nts);
+        asIsPages
+          ..clear()
+          ..addAll(ais);
       });
     } catch (e, st) {
       AppLog.e('PdfResultScreen._load', e, st);
@@ -24900,12 +25096,14 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
                           ReceiptPreview(
                               path: widget.imgs[j],
                               tag: j < pageTags.length ? pageTags[j] : tag!,
-                              showTag: !noTags.contains(widget.imgs[j]),)
+                              showTag: !noTags.contains(widget.imgs[j]),
+                              sigOnly: asIsPages.contains(widget.imgs[j]),)
                       ],
                       child: ReceiptPreview(
                           path: path,
                           tag: i < pageTags.length ? pageTags[i] : tag!,
-                          showTag: show,)))),
+                          showTag: show,
+                          sigOnly: asIsPages.contains(path),)))),
           child: Container(
             decoration: BoxDecoration(
               color: Colors.white,
@@ -24916,7 +25114,8 @@ class _PdfResultScreenState extends State<PdfResultScreen> {
                 path: path,
                 tag: i < pageTags.length ? pageTags[i] : tag!,
                 cacheWidth: 900,
-                showTag: show,),
+                showTag: show,
+                sigOnly: asIsPages.contains(path),),
           ),
         ),
       ]),
@@ -27180,6 +27379,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   ScanFilter filter = ScanFilter.receipt;
   String? progress;
   final Set<String> noTags = {}; // إيصالات من غير ورقة
+  final Set<String> asIsPages = {}; // صفحات ملف زي ما هي: التوقيع بس، من غير شريط
   final Set<String> kept = {}; // إيصالات متعلّم عليها "احتفظ بيها" (بتروح الأرشيف بعد الإرسال)
   final Map<String, String> _ocr = {}; // كاش نص الـ OCR في الجلسة (الدائم في Store)
   final _searchCtrl = TextEditingController();
@@ -27192,6 +27392,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
   /// فالورقة عمرها ما تظهر لوحدها على صفحة ملف اتعدّلت (تنضاف بس لما يضيفها بنفسه).
   void _carryPageState(String old, String neu) {
     if (noTags.remove(old)) noTags.add(neu);
+    if (asIsPages.remove(old)) asIsPages.add(neu);
     if (kept.remove(old)) kept.add(neu);
     if (_selected == old) _selected = neu;
     if (_shareSel.remove(old)) _shareSel.add(neu);
@@ -27208,12 +27409,18 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       await Store.hideTag(path);
     }
     if (built != null) await Store.clearPdf(); // الـ PDF القديم مبقاش مظبوط
+    final so = await Store.asIs(path);
     if (!mounted) return;
     setState(() {
       if (show) {
         noTags.remove(path);
       } else {
         noTags.add(path);
+      }
+      if (so) {
+        asIsPages.add(path);
+      } else {
+        asIsPages.remove(path);
       }
       built = null;
     });
@@ -27613,9 +27820,11 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     final used = await Store.pdfImgs();
     final fl = await Store.filter();
     final nts = <String>{};
+    final ais = <String>{};
     final kp = <String>{};
     for (final x in d) {
       if (await Store.tagHidden(x)) nts.add(x);
+      if (await Store.asIs(x)) ais.add(x);
       if (await Store.isKept(x)) kp.add(x);
     }
     File? b;
@@ -27634,6 +27843,9 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       noTags
         ..clear()
         ..addAll(nts);
+      asIsPages
+        ..clear()
+        ..addAll(ais);
       kept
         ..clear()
         ..addAll(kp);
@@ -28186,6 +28398,7 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
       setState(() {
         imgs.addAll(accepted);
         noTags.addAll(accepted); // صفحات الملف زي ما هي: من غير ورقة لحد ما يضيفها بنفسه
+        asIsPages.addAll(accepted);
         built = null;
       });
       snack(
@@ -28585,7 +28798,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                   return ReceiptPreview(
                       path: p,
                       tag: _tagFor(idx.clamp(0, imgs.length - 1)),
-                      showTag: !noTags.contains(p),);
+                      showTag: !noTags.contains(p),
+                      sigOnly: asIsPages.contains(p),);
                 },
                 bottomBarBuilder: (ctx, idx, refresh) {
                   final p = imgs[idx.clamp(0, imgs.length - 1)];
@@ -28595,7 +28809,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                 child: ReceiptPreview(
                     path: imgs[i],
                     tag: _tagFor(i),
-                    showTag: !noTags.contains(imgs[i]),))));
+                    showTag: !noTags.contains(imgs[i]),
+                    sigOnly: asIsPages.contains(imgs[i]),))));
   }
 
   Widget _item(int i) => _card(imgs[i], i, false);
@@ -28641,7 +28856,8 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                             path: path,
                             tag: _tagFor(i),
                             cacheWidth: 300,
-                            showTag: !noTags.contains(path),)),
+                            showTag: !noTags.contains(path),
+                            sigOnly: asIsPages.contains(path),)),
                   ),
                 ),
               ),
