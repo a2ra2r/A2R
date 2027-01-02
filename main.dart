@@ -8978,6 +8978,14 @@ class Store {
 
   static Future<void> setPerfMode(PerfMode m) async => (await _p).setInt('perfMode', m.index);
 
+  /// وضع Scanner بس (Shared): يخفي الباتش وإيصالات الدفع وملفاتهم من
+  /// الرئيسية و«ملفاتي» من غير ما يمسح حاجة، و«ابدأ» تشتغل من غير
+  /// اسم/وحدة. مقفول افتراضياً واختيار الموظف بيفضل محفوظ على الجهاز.
+  static Future<bool> scannerOnly() async =>
+      (await _p).getBool('scannerOnly') ?? false;
+  static Future<void> setScannerOnly(bool v) async =>
+      (await _p).setBool('scannerOnly', v);
+
   /// وضع الماسح: 0 تلقائي، 1 قص بس، 2 قص + فلتر، 3 كامل
   static Future<int> scanSetting() async => ((await _p).getInt('scanMode') ?? 0).clamp(0, 3);
   static Future<void> setScanSetting(int v) async => (await _p).setInt('scanMode', v);
@@ -13721,6 +13729,8 @@ class _LoginScreenState extends State<LoginScreen> {
   String? name;
   String? unitName;
   String? building;
+  bool scannerOnly = false;
+  bool _resumeDone = false;
 
   @override
   void initState() {
@@ -13741,7 +13751,7 @@ class _LoginScreenState extends State<LoginScreen> {
   void _onOpenedFile() => unawaited(_openFileDirect());
 
   Future<void> _openFileDirect() async {
-    if (!_ready || _starting || !mounted) return;
+    if ((!_ready && !scannerOnly) || _starting || !mounted) return;
     if (!(ModalRoute.of(context)?.isCurrent ?? false)) return;
     if (await OpenedFiles.checkEarly() && mounted && !_starting &&
         (ModalRoute.of(context)?.isCurrent ?? false)) {
@@ -13757,11 +13767,15 @@ class _LoginScreenState extends State<LoginScreen> {
       name = nz(p.getString('name'));
       unitName = nz(p.getString('unit'));
       building = nz(p.getString('building'));
+      scannerOnly = p.getBool('scannerOnly') ?? false;
     });
     unawaited(_openFileDirect()); // البرنامج اتفتح على ملف: يدخل على طول
     unawaited(_askPublicAccess());
     final rt = widget.resumeTarget;
-    if (rt != null && _ready) {
+    if (!_resumeDone &&
+        rt != null &&
+        (_ready || (scannerOnly && rt == 'scanner'))) {
+      _resumeDone = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _resume(rt);
       });
@@ -13769,18 +13783,28 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   /// أندرويد قفل التطبيق وهو في الكاميرا (رامات قليلة): نرجّع الموظف لنفس الشاشة بدل شاشة الدخول.
-  void _resume(String target) {
-    if (_starting) return;
-    _starting = true;
+  /// جلسة الدخول: بالاسم والوحدة لو متظبطين، وفي وضع Scanner بس من
+  /// غيرهم جلسة فاضية (Scanner نفسه مش محتاج اسم/وحدة).
+  Session get _session {
     final u = _unit;
     final n = _name;
-    if (u == null || n == null) return;
+    if (u == null || n == null) {
+      return Session('', const Unit(0, '', ''), null);
+    }
     final b = _needsBuilding ? _building : (u.buildings.length == 1 ? u.buildings.first : null);
-    final s = Session(n, u, b);
+    return Session(n, u, b);
+  }
+
+  void _resume(String target) {
+    if (_starting) return;
+    if (!_ready && !(scannerOnly && target == 'scanner')) return;
+    _starting = true;
+    final s = _session;
     final nav = Navigator.of(context);
     nav.push(MaterialPageRoute(
         settings: const RouteSettings(name: 'main'),
-        builder: (_) => MainScreen(session: s)));
+        builder: (_) => MainScreen(
+            session: s, scannerOnly: scannerOnly, accountReady: _ready)));
     nav.push(MaterialPageRoute(
         builder: (_) => target == 'batch' || target == 'system'
             ? BatchScreen(session: s) // system: صورة السيستم بترجع للباتش المفتوح (مش باتش جديد)
@@ -13803,7 +13827,7 @@ class _LoginScreenState extends State<LoginScreen> {
       builder: (c) => AlertDialog(
         title: const Text('مجلد حفظ الملفات'),
         content: const Text(
-            'ملفات A2R هتتحفظ في مجلد A2R#A2R بس، متقسمة Patches للباتشات وReceipts لإيصالات الدفع وScanner للسكنر، عشان توصلوا لكل الملفات.\nاسمح بالوصول لكل الملفات مرة واحدة والملفات القديمة هتتنقل هناك.'),
+            'ملفات A2R هتتحفظ في مجلد A2R#A2R بس، متقسمة Patches للباتشات وReceipts لإيصالات الدفع وScanner، عشان توصلوا لكل الملفات.\nاسمح بالوصول لكل الملفات مرة واحدة والملفات القديمة هتتنقل هناك.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(c, false),
@@ -13849,19 +13873,36 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _starting = false;
 
   void _start() {
-    if (_starting) return;
+    if (_starting || (!_ready && !scannerOnly)) return;
     _starting = true;
-    final u = _unit!;
-    final b = _needsBuilding ? _building : (u.buildings.length == 1 ? u.buildings.first : null);
-    name = _name;
-    building = _building;
-    _save();
+    final ready = _ready;
+    if (ready) {
+      name = _name;
+      building = _building;
+      _save();
+    }
+    // في وضع Scanner بس ومن غير اسم/وحدة: مفيش حفظ فوق المحفوظ،
+    // والاسم والوحدة اللي كانوا متظبطين بيفضلوا زي ما هما.
     Navigator.push(
             context,
             MaterialPageRoute(
                 settings: const RouteSettings(name: 'main'),
-                builder: (_) => MainScreen(session: Session(name!, u, b))))
-        .then((_) => _starting = false);
+                builder: (_) => MainScreen(
+                    session: _session,
+                    scannerOnly: scannerOnly,
+                    accountReady: ready)))
+        .then((_) {
+      _starting = false;
+      if (mounted) unawaited(_load()); // الأوبشن ممكن يكون اتغيّر جوه
+    });
+  }
+
+  /// ترس الإعدادات في شاشة البداية (بره): يفتح نفس الإعدادات، وبعد
+  /// الرجوع وضع Scanner و«ابدأ» بيتحدثوا على طول.
+  Future<void> _showSettings() async {
+    await Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+    if (mounted) await _load();
   }
 
   @override
@@ -13880,7 +13921,14 @@ class _LoginScreenState extends State<LoginScreen> {
                         MediaQuery.of(context).padding.vertical -
                         48),
                 child: Column(children: [
-                  const SizedBox(height: 8),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: IconButton(
+                      tooltip: 'الإعدادات',
+                      icon: const Icon(Icons.settings_rounded),
+                      onPressed: _showSettings,
+                    ),
+                  ),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(vertical: 24),
@@ -13934,7 +13982,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     width: double.infinity,
                     height: 56,
                     child: FilledButton(
-                      onPressed: _ready ? _start : null,
+                      onPressed: (_ready || scannerOnly) ? _start : null,
                       child: const Text('ابدأ', style: TextStyle(fontSize: 20)),
                     ),
                   ),
@@ -13973,7 +14021,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   PerfMode mode = PerfMode.balanced;
   int qual = 1, theme = 0, crop = 0, engine = 1, receiptEngine = 2, res = 0;
-  bool trim = false, slow = false;
+  bool trim = false, slow = false, scannerOnly = false;
   String cameraDiagnostic = 'لم تُفتح كاميرا A2R بعد';
   String scannerDiagnostic = 'لم يُجرّب ماسح جوجل بعد';
   AppPalette palSel = AppPalette.gold;
@@ -14006,6 +14054,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final th = await Store.themeSetting();
     final pl = await Store.paletteSetting();
     final cr = await Store.autoCropSetting();
+    final so = await Store.scannerOnly();
     var sl = false;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -14024,6 +14073,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       theme = th;
       palSel = AppPalette.values[pl];
       crop = cr;
+      scannerOnly = so;
       slow = sl;
       loaded = true;
     });
@@ -14285,6 +14335,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                   ),
+                _sec('الأقسام'),
+                Card(
+                  shape: kCardShape,
+                  clipBehavior: Clip.antiAlias,
+                  child: SwitchListTile(
+                    title: const Text('إخفاء الباتش وإيصالات الدفع — Scanner بس'),
+                    subtitle: const Text(
+                        'الرئيسية و«ملفاتي» يبقى فيهم Scanner بس، و«ابدأ» تشتغل من غير اسم ووحدة. الملفات ما بتتمسحش وبترجع تظهر لما تقفل الأوبشن'),
+                    value: scannerOnly,
+                    onChanged: (v) {
+                      setState(() => scannerOnly = v);
+                      Store.setScannerOnly(v);
+                    },
+                  ),
+                ),
                 _sec('نمط الاستخدام', sub: 'للمعاينة والصور العادية. الإيصالات تحتفظ بجودتها المحمية'),
                 _presetCard(
                   icon: _weakIcon(),
@@ -17883,7 +17948,13 @@ int _mergePdfJob((List<(String, String)>, String) job) =>
 
 class MainScreen extends StatefulWidget {
   final Session session;
-  const MainScreen({super.key, required this.session});
+  final bool scannerOnly; // وضع Scanner بس من الإعدادات
+  final bool accountReady; // الاسم والوحدة متظبطين (في وضع Scanner ممكن يدخل من غيرهم)
+  const MainScreen(
+      {super.key,
+      required this.session,
+      this.scannerOnly = false,
+      this.accountReady = true});
   @override
   State<MainScreen> createState() => _MainScreenState();
 }
@@ -17906,6 +17977,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   final _filesSearchCtrl = TextEditingController(); // بحث "ملفاتي" بالاسم أو التاريخ
   String _filesQ = '';
   DateTime? _filesDay; // يوم معين من التقويم
+  late bool scannerOnly = widget.scannerOnly;
 
   @override
   void initState() {
@@ -17986,14 +18058,66 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (paths.isEmpty || !mounted) return;
     _openingFiles = true;
     try {
-      final images = paths.where((e) => !e.isPdf).toList();
-      final pdfs = paths.where((e) => e.isPdf).toList();
-      if (images.isNotEmpty) await _importBatchImages(images);
-      if (pdfs.isNotEmpty && mounted) await _importExternalPdfs(pdfs);
+      if (scannerOnly) {
+        // وضع Scanner بس: أي ملف من بره يفتح مستند Scanner،
+        // مش باتش ولا إيصالات.
+        await _importScannerFiles(paths);
+      } else {
+        final images = paths.where((e) => !e.isPdf).toList();
+        final pdfs = paths.where((e) => e.isPdf).toList();
+        if (images.isNotEmpty) await _importBatchImages(images);
+        if (pdfs.isNotEmpty && mounted) await _importExternalPdfs(pdfs);
+      }
     } finally {
       _openingFiles = false;
     }
     if (mounted) unawaited(_checkOpenedFiles()); // ملف تاني وصل واحنا بنفتح الأول
+  }
+
+  /// وضع Scanner بس: ملف/صورة من بره أو من زرار الفولدر يفتح مستند
+  /// Scanner زي ما هو (PDF بصفحاته وصورة صفحة واحدة)، وأصله بيتسجل
+  /// عشان الحفظ يرجع عليه.
+  Future<void> _importScannerFiles(List<OpenedFile> files) async {
+    for (final f in files) {
+      if (!mounted) return;
+      List<String> pages;
+      try {
+        pages = await _withOpenedProgress('بنفتح الملف في Scanner…',
+            () => OpenedFiles.fileToScanPages(f.path));
+      } catch (e) {
+        if (mounted) {
+          snack(context, 'تعذر فتح الملف في Scanner: ${errText(e)} (الملف في «ملفاتي»)');
+        }
+        continue;
+      }
+      if (!mounted || pages.isEmpty) continue;
+      var extra = 0;
+      if (pages.length > kScanMaxPages) {
+        extra = pages.length - kScanMaxPages;
+        for (final x in pages.sublist(kScanMaxPages)) {
+          await Store.archivePath(x); // الزيادة محفوظة مش بتتمسح
+        }
+        pages = pages.sublist(0, kScanMaxPages);
+      }
+      final d = ScanDoc.fresh();
+      final base = (f.name.isEmpty ? f.path.split('/').last : f.name)
+          .replaceAll(RegExp(r'\.[^.]+$'), '')
+          .trim();
+      if (base.isNotEmpty) d.name = base;
+      d.extUri = f.uri;
+      d.extName = f.name.isEmpty ? f.path.split('/').last : f.name;
+      d.extMime = f.mime;
+      d.pages.addAll([for (final x in pages) ScanPage(x)]);
+      await ScanDocs.put(d);
+      if (!mounted) return;
+      if (extra > 0) {
+        snack(context, 'الملف اتفتح بأول $kScanMaxPages صفحة، والباقي ($extra) محفوظ');
+      }
+      await _reload();
+      await _open(ScanDocScreen(
+          docId: d.id,
+          session: widget.accountReady ? widget.session : null));
+    }
   }
 
   Future<T> _withOpenedProgress<T>(String text, Future<T> Function() fn) async {
@@ -18121,7 +18245,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _reload() async {
-    if (await Store.refreshPdfForAccount(widget.session) && mounted) {
+    scannerOnly = await Store.scannerOnly();
+    // وضع Scanner بس من غير اسم/وحدة: PDF الإيصالات ما يتعملش تاني
+    // ببيانات فاضية، وملفات الباتش والإيصالات بتفضل زي ما هي مخفية.
+    if (widget.accountReady &&
+        await Store.refreshPdfForAccount(widget.session) &&
+        mounted) {
       snack(context, 'ملف PDF الإيصالات اتعمل تاني بالبيانات الجديدة');
     }
     final d = await Store.draft();
@@ -18168,7 +18297,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final n = path.split('/').last;
     if (n.toLowerCase().endsWith('.pdf')) return n.startsWith('sent_') ? 'ملف PDF متبعت' : 'ملف PDF';
     if (n.startsWith('batch')) return 'باتش محفوظ';
-    if (n.startsWith('scan')) return 'سكانر محفوظ';
+    if (n.startsWith('scan')) return 'Scanner محفوظ';
     if (n.startsWith('r_')) return 'إيصال محفوظ';
     return 'صورة محفوظة';
   }
@@ -18236,7 +18365,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   Future<void> _showSettings() async {
     await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
-    if (mounted) _reload();
+    if (!mounted) return;
+    await _reload();
+    // قفل وضع Scanner وهو داخل من غير اسم/وحدة: يرجع لشاشة البداية
+    // يختارهم، بدل ما الباتش والإيصالات يظهروا ببيانات فاضية.
+    if (!scannerOnly && !widget.accountReady && mounted) {
+      Navigator.pop(context);
+    }
   }
 
   bool _opening = false;
@@ -18281,15 +18416,23 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   Future<String> _copyForEdit(String path) async {
     final base = path.split('/').last;
     final dst =
-        '${(await Store.outDir(Store.kindForName(base))).path}/opened_${DateTime.now().microsecondsSinceEpoch}_$base';
+        '${(await Store.outDir(scannerOnly ? 'Scanner' : Store.kindForName(base))).path}/opened_${DateTime.now().microsecondsSinceEpoch}_$base';
     await File(path).copy(dst);
     return dst;
   }
 
   /// تعديل ملف محفوظ في «ملفاتي»: PDF يروح ملف الإيصالات، وصورة تروح الباتش.
+  bool _isScannerSaved(String path) =>
+      path.contains('/Scanner/') || Store.kindForName(path) == 'Scanner';
+
   Future<void> _editSavedFile(String path) async {
     if (busy || _openingFiles) return;
     final copy = await _copyForEdit(path);
+    if (scannerOnly) {
+      await _importScannerFiles(
+          [OpenedFile(path: copy, name: path.split('/').last)]);
+      return;
+    }
     if (!mounted) return;
     final f = OpenedFile(path: copy, name: path.split('/').last);
     if (OpenedFiles.isPdf(path)) {
@@ -18335,7 +18478,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       return;
     }
     if (picked == null || !mounted) return;
-    if (picked.isPdf) {
+    if (scannerOnly) {
+      await _importScannerFiles([picked]);
+    } else if (picked.isPdf) {
       await _importExternalPdfs([picked]);
     } else {
       await _importBatchImages([picked]);
@@ -18468,7 +18613,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   Widget _scanDocCard(ScanDoc d) {
     final first = d.pages.isEmpty ? null : d.pages.first.path;
     final t = DateTime.fromMillisecondsSinceEpoch(d.updated);
-    void open() => _open(ScanDocScreen(docId: d.id, session: widget.session));
+    void open() => _open(ScanDocScreen(
+        docId: d.id, session: widget.accountReady ? widget.session : null));
     return Card(
       key: ValueKey('scan:${d.id}'),
       shape: kCardShape,
@@ -18484,7 +18630,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   child: Icon(Icons.document_scanner_rounded, size: 32)),
         ),
         title: Text(d.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        subtitle: Text('سكانر · ${d.pages.length} صفحة - ${_when(t)}'),
+        subtitle: Text('Scanner · ${d.pages.length} صفحة - ${_when(t)}'),
         onTap: busy ? null : open,
         trailing: _editMark(busy ? null : open),
       ),
@@ -18702,10 +18848,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               if (value == 'archive') _open(const ArchiveScreen());
               if (value == 'account') Navigator.pop(context);
             },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'history', child: Text('سجل الإرسال')),
-              PopupMenuItem(value: 'archive', child: Text('الأرشيف')),
-              PopupMenuItem(value: 'account', child: Text('تغيير الحساب')),
+            itemBuilder: (_) => [
+              if (!scannerOnly) ...const [
+                PopupMenuItem(value: 'history', child: Text('سجل الإرسال')),
+                PopupMenuItem(value: 'archive', child: Text('الأرشيف')),
+              ],
+              const PopupMenuItem(value: 'account', child: Text('تغيير الحساب')),
             ],
           )),
         ],
@@ -18718,6 +18866,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         final top = <Widget>[
         updBannerWidget(),
         if (busy) const LinearProgressIndicator(),
+        if (!scannerOnly) ...[
         Container(
           padding: EdgeInsets.all(compact ? 10 : 14),
           decoration: _a2rSurface(ctx, radius: compact ? 16 : 22, hero: true),
@@ -18761,13 +18910,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   Icons.payments_rounded, 'إيصالات الدفع', _openReceipts, sent: receiptsSent, compact: compact)),
         ])),
         SizedBox(height: compact ? 8 : 12),
+        ],
         Card(
           shape: kCardShape,
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: () async {
-              // الضغطة بتفتح رئيسية السكانر (بحث + أدوات + «الأخيرة»). القديم بيفضل لحد ما تمسحه بإيدك.
-              await _open(ScannerHome(session: widget.session));
+              // الضغطة بتفتح رئيسية Scanner (بحث + أدوات + «الأخيرة»). القديم بيفضل لحد ما تمسحه بإيدك.
+              await _open(ScannerHome(
+                  session: widget.accountReady ? widget.session : null));
               if (mounted) _reload();
             },
             child: Padding(
@@ -18776,7 +18927,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                   Icon(Icons.document_scanner_rounded, color: kAccent),
                   const SizedBox(width: 8),
-                  const Text('سكانر',
+                  const Text('Scanner',
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                 ]),
                 const SizedBox(height: 4),
@@ -18792,34 +18943,47 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         ),
         ];
         final searching = _filesQ.trim().isNotEmpty || _filesDay != null;
-        final hasFiles = draft.isNotEmpty ||
-            pf != null ||
-            bi != null ||
-            saved.isNotEmpty ||
-            scanCount > 0 ||
-            savedB.isNotEmpty ||
-            savedR.isNotEmpty ||
-            trashN > 0;
-        final showBatch = bi != null &&
+        // وضع Scanner بس: «ملفاتي» والبحث لمستندات Scanner بس،
+        // وملفات الباتش والإيصالات مخفية من غير ما تتمسح.
+        final visibleSaved = scannerOnly
+            ? [for (final sp in saved) if (_isScannerSaved(sp)) sp]
+            : saved;
+        final hasFiles = scannerOnly
+            ? (scanCount > 0 || visibleSaved.isNotEmpty)
+            : (draft.isNotEmpty ||
+                pf != null ||
+                bi != null ||
+                saved.isNotEmpty ||
+                scanCount > 0 ||
+                savedB.isNotEmpty ||
+                savedR.isNotEmpty ||
+                trashN > 0);
+        final showBatch = !scannerOnly &&
+            bi != null &&
             _matchFile('الباتش ${s.batchName}.jpg باتش',
                 _datesOf([_fileDateOf(bi), batchSentAt]));
-        final showDraft = draft.isNotEmpty &&
+        final showDraft = !scannerOnly &&
+            draft.isNotEmpty &&
             _matchFile('إيصالات الدفع ايصالات',
                 _datesOf([receiptsSentAt, ...draft.map(_fileDateOf)]));
-        final showPdf = pf != null &&
+        final showPdf = !scannerOnly &&
+            pf != null &&
             _matchFile(pf.file.path.split('/').last,
                 _datesOf([pf.time, receiptsSentAt]));
-        final shownSessions = [
-          for (final e in _savedOrder())
-            if (_matchFile(_sessionName(e.$1 ? savedB[e.$2] : savedR[e.$2], e.$1),
-                _sessionDates(e.$1 ? savedB[e.$2] : savedR[e.$2], e.$1)))
-              e
-        ];
+        final shownSessions = scannerOnly
+            ? const <(bool, int)>[]
+            : [
+                for (final e in _savedOrder())
+                  if (_matchFile(
+                      _sessionName(e.$1 ? savedB[e.$2] : savedR[e.$2], e.$1),
+                      _sessionDates(e.$1 ? savedB[e.$2] : savedR[e.$2], e.$1)))
+                    e
+              ];
         final shownScanDocs = searching
             ? [
                 for (final d in scanDocs)
                   if (_matchFile(
-                      'سكانر ${d.name}',
+                      'Scanner سكانر ${d.name}',
                       _datesOf([
                         DateTime.fromMillisecondsSinceEpoch(d.updated),
                         DateTime.fromMillisecondsSinceEpoch(d.created),
@@ -18828,18 +18992,20 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               ]
             : const <ScanDoc>[];
         final shownSaved = [
-          for (final sp in saved)
+          for (final sp in visibleSaved)
             if (_matchFile('${_savedKind(sp)} ${sp.split('/').last}',
                 _datesOf([_fileDateOf(sp)])))
               sp
         ];
-        final hasSearchable = draft.isNotEmpty ||
-            pf != null ||
-            bi != null ||
-            saved.isNotEmpty ||
-            scanCount > 0 ||
-            savedB.isNotEmpty ||
-            savedR.isNotEmpty;
+        final hasSearchable = scannerOnly
+            ? (scanCount > 0 || visibleSaved.isNotEmpty)
+            : (draft.isNotEmpty ||
+                pf != null ||
+                bi != null ||
+                saved.isNotEmpty ||
+                scanCount > 0 ||
+                savedB.isNotEmpty ||
+                savedR.isNotEmpty);
         final shownCount = (showBatch ? 1 : 0) +
             (showDraft ? 1 : 0) +
             (showPdf ? 1 : 0) +
@@ -18847,22 +19013,23 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             shownScanDocs.length +
             shownSaved.length +
             (!searching && scanCount > 0 ? 1 : 0) +
-            (!searching && trashN > 0 ? 1 : 0);
+            (!searching && !scannerOnly && trashN > 0 ? 1 : 0);
         final files = <Widget>[
         const SizedBox(height: 24),
         Row(children: [
           const Text('ملفاتي',
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const Spacer(),
-          IconButton(
-            tooltip: 'دمج PDF',
-            icon: const Icon(Icons.call_merge_rounded),
-            onPressed: busy
-                ? null
-                : () async {
-                    await _open(const MergePdfScreen());
-                  },
-          ),
+          if (!scannerOnly)
+            IconButton(
+              tooltip: 'دمج PDF',
+              icon: const Icon(Icons.call_merge_rounded),
+              onPressed: busy
+                  ? null
+                  : () async {
+                      await _open(const MergePdfScreen());
+                    },
+            ),
           IconButton(
             tooltip: 'افتح ملف للتعديل',
             icon: const Icon(Icons.folder_open_rounded),
@@ -19007,23 +19174,26 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               shape: kCardShape,
               child: ListTile(
                 leading: Icon(Icons.document_scanner_rounded, size: 36, color: kAccent),
-                title: Text('سكانر ($scanCount ${scanCount == 1 ? 'مستند' : 'مستندات'})'),
+                title: Text('Scanner ($scanCount ${scanCount == 1 ? 'مستند' : 'مستندات'})'),
                 subtitle: const Text('اضغط للفتح'),
                 onTap: () async {
-                  await _open(ScanDocsScreen(session: widget.session));
+                  await _open(ScanDocsScreen(
+                      session: widget.accountReady ? widget.session : null));
                   if (mounted) _reload();
                 },
                 trailing: _editMark(busy
                     ? null
                     : () async {
-                        await _open(ScanDocsScreen(session: widget.session));
+                        await _open(ScanDocsScreen(
+                            session:
+                                widget.accountReady ? widget.session : null));
                         if (mounted) _reload();
                       }),
               ),
             ),
           for (final d in shownScanDocs) _scanDocCard(d),
           for (final sp in shownSaved) _savedCard(sp),
-          if (!searching && trashN > 0)
+          if (!searching && !scannerOnly && trashN > 0)
             Card(
               key: const ValueKey('trashCard'),
               shape: kCardShape,
@@ -29329,7 +29499,7 @@ class _SendLogScreenState extends State<SendLogScreen> {
           ('all', 'الكل'),
           ('batch', 'الباتش'),
           ('receipts', 'الإيصالات'),
-          ('scan', 'سكانر'),
+          ('scan', 'Scanner'),
         ]) ...[
           ChoiceChip(
             label: Text(it.$2, style: const TextStyle(fontSize: 12)),
@@ -29358,7 +29528,7 @@ class _SendLogScreenState extends State<SendLogScreen> {
                       final c = counts[r]!;
                       return Padding(
                         padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
-                        child: Text('$r  -  ${c[0]} باتش  -  ${c[1]} إرسال إيصالات${c[2] > 0 ? '  -  ${c[2]} سكانر' : ''}',
+                        child: Text('$r  -  ${c[0]} باتش  -  ${c[1]} إرسال إيصالات${c[2] > 0 ? '  -  ${c[2]} Scanner' : ''}',
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                       );
                     }
@@ -29378,7 +29548,7 @@ class _SendLogScreenState extends State<SendLogScreen> {
                                   : (isScan ? Icons.document_scanner_rounded : Icons.payments_rounded),
                               color: cs.primary),
                         ),
-                        title: Text(isBatch ? 'الباتش' : (isScan ? 'سكانر' : 'إيصالات الدفع'),
+                        title: Text(isBatch ? 'الباتش' : (isScan ? 'Scanner' : 'إيصالات الدفع'),
                             style: const TextStyle(fontWeight: FontWeight.bold)),
                         subtitle: Text(
                             '${e.unit}${e.building == null ? '' : ' - ${e.building}'}\n${e.name}${e.detail.isEmpty ? '' : '\n${e.detail}'}'),
@@ -29864,7 +30034,7 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
         .replaceAll(RegExp(r'\.[^.]+$'), '');
     setState(() {
       busy = true;
-      progress = 'بنفتح الملف في السكانر…';
+      progress = 'بنفتح الملف في Scanner…';
     });
     try {
       var pages = await OpenedFiles.fileToScanPages(picked);
@@ -29897,7 +30067,7 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
       }
       await _open(d);
     } catch (e) {
-      if (mounted) snack(context, 'تعذر فتح الملف في السكانر: ${errText(e)} (الملف في «ملفاتي»)');
+      if (mounted) snack(context, 'تعذر فتح الملف في Scanner: ${errText(e)} (الملف في «ملفاتي»)');
     } finally {
       if (mounted && busy) {
         setState(() {
@@ -30198,7 +30368,7 @@ class _ScanHomeScreenState extends State<ScanHomeScreen> {
                       onPressed: busy ? null : _deleteSel),
                 ],
               )
-            : AppBar(title: Text(widget.showAll ? 'كل المستندات' : 'سكانر'), actions: [
+            : AppBar(title: Text(widget.showAll ? 'كل المستندات' : 'Scanner'), actions: [
                 IconButton(
                   tooltip: 'افتح ملف أو صورة',
                   icon: const Icon(Icons.folder_open_rounded),
@@ -30383,7 +30553,7 @@ class _ScanDocsScreenState extends State<ScanDocsScreen> {
         ? null
         : (q.trim().isEmpty ? all : all.where((d) => d.name.contains(q.trim())).toList());
     return Scaffold(
-      appBar: AppBar(title: const Text('مستندات السكانر')),
+      appBar: AppBar(title: const Text('مستندات Scanner')),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _open(),
         icon: const Icon(Icons.add_rounded),
@@ -31122,13 +31292,13 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => A2RCameraScreen(
-          title: doc!.isCard ? 'بطاقة' : 'سكانر',
+          title: doc!.isCard ? 'بطاقة' : 'Scanner',
           receiptQuality: true,
           single: single,
           autoOrient: true,
           count: pages.length,
           thumb: pages.isEmpty ? null : pages.last.path,
-          switchScopeLabel: 'السكانر',
+          switchScopeLabel: 'Scanner',
           onRememberEngine: (v) async {
             source = v;
             await (await SharedPreferences.getInstance())
@@ -31628,7 +31798,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
         context,
         MaterialPageRoute(
           builder: (_) => A2RCameraScreen(
-            title: 'سكانر',
+            title: 'Scanner',
             receiptQuality: true,
             single: true,
             autoOrient: true,
@@ -32022,7 +32192,7 @@ class _ScanDocScreenState extends State<ScanDocScreen> {
         title: InkWell(
           onTap: d == null ? null : _rename,
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Flexible(child: Text(d?.name ?? 'سكانر', overflow: TextOverflow.ellipsis)),
+            Flexible(child: Text(d?.name ?? 'Scanner', overflow: TextOverflow.ellipsis)),
             const SizedBox(width: 4),
             const Icon(Icons.edit_rounded, size: 16),
           ]),
@@ -32422,7 +32592,7 @@ class _DocFilterSheetState extends State<_DocFilterSheet> {
           const SizedBox(height: 8),
           Row(children: [
             IconButton(
-              tooltip: 'الفلتر الافتراضي للسكانر (الصفحات الجديدة)',
+              tooltip: 'الفلتر الافتراضي لـ Scanner (الصفحات الجديدة)',
               icon: Icon(star ? Icons.star_rounded : Icons.star_border_rounded, color: kAccent),
               onPressed: () async {
                 await widget.onStar(f);
@@ -32430,7 +32600,7 @@ class _DocFilterSheetState extends State<_DocFilterSheet> {
               },
             ),
             const Expanded(
-                child: Text('⭐ = افتراضي للسكانر بس', style: TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis)),
+                child: Text('⭐ = افتراضي لـ Scanner بس', style: TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis)),
             if (widget.multi)
               TextButton(onPressed: () => Navigator.pop(context, (f, true)), child: const Text('على الكل')),
             const SizedBox(width: 4),
