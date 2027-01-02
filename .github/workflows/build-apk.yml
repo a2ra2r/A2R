@@ -1770,6 +1770,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: shared-v1.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
           name: A2R Shared v1.${{ github.run_number }}
           body: |
             Commit ${{ github.sha }}
@@ -1783,7 +1784,7 @@ jobs:
           fail_on_unmatched_files: true
           # النسخة الجديدة بتطلع «تجريبي» (Pre-release): التحديث اللي جوه التطبيق مبيشوفهاش لحد ما أحمد
           # يجرّبها وينشرها بإيده (Edit release → يشيل Pre-release ويعلّم Set as the latest release).
-          prerelease: false
+          prerelease: true
           make_latest: false
 
       - name: Keep only the latest 5 shared releases
